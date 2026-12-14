@@ -30,7 +30,7 @@ bool SolveLeastSquares(const std::vector<double>& A, const std::vector<double>& 
 
 //! Solve M X = A for symmetric positive definite M. Both matrices are
 //! m by m, row-major. On success A holds X. Discard A on failure.
-bool SolvePositiveDefinite(std::vector<double> M, std::vector<double>& A, std::size_t m);
+bool SolvePositiveDefinite(const std::vector<double>& M, std::vector<double>& A, std::size_t m);
 }
 
 #endif
