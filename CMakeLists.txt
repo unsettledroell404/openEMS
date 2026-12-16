@@ -170,6 +170,11 @@ INCLUDE_DIRECTORIES (${Boost_INCLUDE_DIRS})
 find_package(ZLIB REQUIRED)
 INCLUDE_DIRECTORIES (${ZLIB_INCLUDE_DIRS})
 
+find_package(Eigen3 REQUIRED NO_MODULE)
+if(Eigen3_VERSION VERSION_LESS 3.3)
+  message(FATAL_ERROR "openEMS requires Eigen 3.3 or later")
+endif()
+
 # independent tool
 ADD_SUBDIRECTORY( nf2ff )
 
@@ -509,6 +514,7 @@ IF(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM" AND NOT MSVC)
 ENDIF()
 
 add_library( openEMS SHARED ${SOURCES})
+target_compile_definitions(openEMS PRIVATE EIGEN_MPL2_ONLY)
 IF(OPENEMS_CPU_AVX2)
   target_compile_definitions(openEMS PRIVATE OPENEMS_CPU_AVX2)
 ENDIF()
@@ -629,6 +635,7 @@ ENDIF()
 
 set_target_properties(openEMS PROPERTIES VERSION ${LIB_VERSION_STRING} SOVERSION ${LIB_VERSION_MAJOR} )
 TARGET_LINK_LIBRARIES( openEMS
+  Eigen3::Eigen
   ${CSXCAD_LIBRARIES}
   ${fparser_LIBRARIES}
   ${TinyXML_LIBRARY}

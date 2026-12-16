@@ -16,6 +16,7 @@
 */
 
 #include "useful.h"
+#include <Eigen/LU>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -490,51 +491,34 @@ double ScalarProd(const double *v1, const double *v2)
 	return out;
 }
 
+using RowMatrix3d = Eigen::Matrix<double,3,3,Eigen::RowMajor>;
+
 double Determinant(const double *mat)
 {
-	return mat[0]*mat[4]*mat[8]+mat[1]*mat[5]*mat[6]+mat[2]*mat[3]*mat[7]-mat[2]*mat[4]*mat[6]-mat[1]*mat[3]*mat[8]-mat[0]*mat[5]*mat[7];
+	return Eigen::Map<const RowMatrix3d>(mat).determinant();
 }
 
 double* Invert(const double* in, double* out)
 {
-	double det = Determinant(in);
-	out[0] = (in[4]*in[8]-in[5]*in[7])/det;
-	out[1] = (in[2]*in[7]-in[1]*in[8])/det;
-	out[2] = (in[1]*in[5]-in[2]*in[4])/det;
-	out[3] = (in[5]*in[6]-in[3]*in[8])/det;
-	out[4] = (in[0]*in[8]-in[2]*in[6])/det;
-	out[5] = (in[2]*in[3]-in[0]*in[5])/det;
-	out[6] = (in[3]*in[7]-in[4]*in[6])/det;
-	out[7] = (in[1]*in[6]-in[0]*in[7])/det;
-	out[8] = (in[0]*in[4]-in[1]*in[3])/det;
+	Eigen::Map<RowMatrix3d> result(out);
+	result = Eigen::Map<const RowMatrix3d>(in).inverse().eval();
 	return out;
 }
 
 int LinePlaneIntersection(const double *p0, const double *p1, const double *p2, const double *l_start, const double *l_stop, double* is_point, double &dist)
 {
 	dist = 0;
-	double mat[9];
-	for (int n=0;n<3;++n)
-	{
-		is_point[n] = 0;
-		mat[3*n] = l_start[n]-l_stop[n];
-		mat[3*n+1] = p1[n]-p0[n];
-		mat[3*n+2] = p2[n]-p0[n];
-	}
-	double det = Determinant(mat);
-	if (fabs(det)<1e-50)
+	using Vec = Eigen::Map<const Eigen::Vector3d>;
+	Eigen::Matrix3d mat;
+	mat.col(0) = Vec(l_start) - Vec(l_stop);
+	mat.col(1) = Vec(p1) - Vec(p0);
+	mat.col(2) = Vec(p2) - Vec(p0);
+	Eigen::Map<Eigen::Vector3d>(is_point).setZero();
+	if (std::fabs(mat.determinant())<1e-50)
 		return -1;
 
-	double inv_mat[9];
-	Invert(mat, inv_mat);
-
-	double t=0,u=0,v=0;
-	for (int n=0;n<3;++n)
-	{
-		t+=inv_mat[n]*(l_start[n]-p0[n]);
-		u+=inv_mat[3+n]*(l_start[n]-p0[n]);
-		v+=inv_mat[6+n]*(l_start[n]-p0[n]);
-	}
+	const Eigen::Vector3d tuv = mat.partialPivLu().solve(Vec(l_start) - Vec(p0));
+	const double t = tuv[0], u = tuv[1], v = tuv[2];
 	dist = t;
 
 	for (int n=0;n<3;++n)

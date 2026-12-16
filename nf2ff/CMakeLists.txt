@@ -36,6 +36,7 @@ set(HEADERS
 )
 
 add_library( nf2ff SHARED ${SOURCES})
+target_compile_definitions(nf2ff PRIVATE EIGEN_MPL2_ONLY)
 set_target_properties(nf2ff PROPERTIES VERSION ${LIB_VERSION_STRING} SOVERSION ${LIB_VERSION_MAJOR})
 set_target_properties(nf2ff PROPERTIES CXX_STANDARD 17)
 if (WIN32)
@@ -47,6 +48,7 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
 TARGET_LINK_LIBRARIES( nf2ff
+  Eigen3::Eigen
   ${TinyXML_LIBRARY}
   ${HDF5_LIBRARIES}
   Threads::Threads
