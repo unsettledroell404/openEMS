@@ -26,6 +26,12 @@ function FDTD = InitFDTD(varargin)
 %                         only matches the material the FDTD run stepped with
 %                         if the cells are homogeneous. IEC/IEEE 62704-1 also
 %                         requires one material per voxel.
+% - EdgeCorrection: set to 1 to correct for the singular field at metal
+%                   edges on a mesh line (sheets and thick metal, Cartesian
+%                   mesh only). Put a mesh line on each metal edge then,
+%                   instead of the two lines of the 1/3-2/3 rule, with cells
+%                   smaller than the distance to other metal. Edges between
+%                   two mesh lines are left as they are.
 %
 % examples:
 %

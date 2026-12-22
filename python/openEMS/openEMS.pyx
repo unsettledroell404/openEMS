@@ -65,6 +65,7 @@ cdef class openEMS:
     :param TimeStepFactor: reduce the timestep by a given factor (>0 to <=1)
     :param TimeStepMethod: 1 or 3 chose timestep method (1=CFL, 3=Rennigs (default))
     :param CellConstantMaterial: set to 1 to assume a material is constant inside a cell (material probing in cell center). Required for SAR, see :meth:`SetCellConstantMaterial`.
+    :param EdgeCorrection: set to 1 to correct for the field at metal edges on mesh lines, see :meth:`SetEdgeCorrection`.
     """
     @staticmethod
     def WelcomeScreen():
@@ -106,6 +107,9 @@ cdef class openEMS:
         if 'CellConstantMaterial' in kw:
             self.SetCellConstantMaterial(kw['CellConstantMaterial'])
             del kw['CellConstantMaterial']
+        if 'EdgeCorrection' in kw:
+            self.SetEdgeCorrection(kw['EdgeCorrection'])
+            del kw['EdgeCorrection']
         if 'MultiGrid' in kw:
             self.SetMultiGrid(kw['MultiGrid'])
             del kw['MultiGrid']
@@ -165,6 +169,25 @@ cdef class openEMS:
         :param val: bool -- Enable or Disable (default disabled)
         """
         self.thisptr.SetCellConstantMaterial(val)
+
+    def SetEdgeCorrection(self, val):
+        """ SetEdgeCorrection(val)
+
+        Correct for the singular field at metal edges. (Advanced option)
+
+        With it, put a mesh line on each metal edge instead of the two lines of
+        the 1/3-2/3 rule. It applies to edges of ``Metal`` that lie on a mesh
+        line for at least a cell, of sheets and of thick metal; edges between
+        two mesh lines are left as they are. Cartesian meshes only.
+
+        The cells at the edge have to be smaller than the distance to other
+        metal, e.g. the height of the substrate, with at least two cells in a
+        gap and four across a strip. The material dumps show the corrected
+        material.
+
+        :param val: bool -- Enable or Disable (default disabled)
+        """
+        self.thisptr.SetEdgeCorrection(val)
 
     def SetCoordSystem(self, val):
         """ SetCoordSystem(val)

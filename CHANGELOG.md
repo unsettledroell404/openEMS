@@ -31,6 +31,9 @@ to what a user notices, in a few lines; the details belong in the commit.
 - A DC-free Gaussian pulse, `SetGaussExcite(f0, fc, dc_free=True)` (Matlab
   `'DCFree',1`): it leaves no static charge behind, e.g. in a structure
   closed by PEC.
+- `EdgeCorrection` (`InitFDTD`, `openEMS()`), off by default: corrects for the
+  singular field at metal edges, with one mesh line on the edge instead of the
+  two of the 1/3-2/3 rule.
 - The setup stops right away if the free memory cannot hold what the engine
   needs at least for the mesh, instead of failing after a long build, e.g. on
   a mesh far finer than intended. `--no-memory-check` (`no_memory_check=True`)

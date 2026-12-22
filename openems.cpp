@@ -134,6 +134,7 @@ void openEMS::Reset()
 	CylinderCoords = false;
 	m_CC_MultiGrid.clear();
 	m_CellConstantMaterial=false;
+	m_EdgeCorrection=false;
 	endCrit = 1e-6;
 	m_OverSampling = 4;
 
@@ -1062,6 +1063,10 @@ bool openEMS::Parse_XML_FDTDSetup(TiXmlElement* FDTD_Opts)
 	if (FDTD_Opts->QueryIntAttribute("CellConstantMaterial",&ihelp)==TIXML_SUCCESS)
 		this->SetCellConstantMaterial(ihelp==1);
 
+	// check for the field correction at metal edges
+	if (FDTD_Opts->QueryIntAttribute("EdgeCorrection",&ihelp)==TIXML_SUCCESS)
+		this->SetEdgeCorrection(ihelp==1);
+
 	TiXmlElement* BC = FDTD_Opts->FirstChildElement("BoundaryCond");
 	if (BC==NULL)
 	{
@@ -1198,6 +1203,8 @@ bool openEMS::Write2XML(TiXmlNode* rootNode)
 	fdtd.SetAttribute("OverSampling", this->m_OverSampling);
 	if (this->m_CellConstantMaterial)
 		fdtd.SetAttribute("CellConstantMaterial", this->m_CellConstantMaterial);
+	if (this->m_EdgeCorrection)
+		fdtd.SetAttribute("EdgeCorrection", this->m_EdgeCorrection);
 
 
 	TiXmlElement exc("Excitation");
@@ -1377,6 +1384,10 @@ int openEMS::SetupFDTD()
 		if (g_settings.GetVerboseLevel()>0)
 			cout << "Enabling constant cell material assumption." << endl;
 	}
+
+	if (m_EdgeCorrection && CylinderCoords)
+		cerr << "openEMS::SetupFDTD: Warning: the edge correction is for Cartesian meshes only, ignoring it" << endl;
+	FDTD_Op->SetEdgeCorrection(m_EdgeCorrection && !CylinderCoords);
 
 	if (m_Exc==NULL)
 	{

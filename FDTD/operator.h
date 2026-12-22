@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
+#include <unordered_map>
 
 class Operator_Extension;
 class Operator_Ext_Excitation;
@@ -130,6 +131,9 @@ public:
 
 	//! Set operator to assume a constant material inside a cell (material probing in the cell center)
 	void SetCellConstantMaterial() {m_MatAverageMethod=CentralCell;}
+
+	//! Correct the material at metal edges on a mesh line for the singular field there (Cartesian mesh only) /sa CalcEdgeCorrection
+	void SetEdgeCorrection(bool val) {m_EdgeCorrection=val;}
 
 	virtual double GetNumberCells() const;
 
@@ -327,6 +331,19 @@ protected:
 	double GetMaterialValue(CSProperties* prop, int ny, const double coords[3], int MatType) const;
 
 	MatAverageMethods m_MatAverageMethod;
+
+	bool m_EdgeCorrection;   //!< see SetEdgeCorrection()
+	//! Find the metal edges on the mesh lines and fill m_EdgeFactor
+	/*!
+	  An edge is where a sheet ends or the 90 degree corner of a body, straight along a mesh
+	  line for at least a cell. The factors (Edge_Field) are those of the mesh edges starting at it.
+	  A metal edge between two mesh lines gets none: the 1/3-2/3 rule keeps working as it is.
+	  Mesh edges with a field excitation get none either: a uniform excitation of
+	  a non-uniform permittivity leaves a static charge.
+	  */
+	void CalcEdgeCorrection();
+	//! Per direction and node (GetECIndex()) the factor of the permittivity [0] and the permeability [1], during CalcECOperator()
+	std::unordered_map<size_t, double> m_EdgeFactor[2][3];
 
 	//! Calculate the effective/averaged material properties at the given position and direction ny.
 	virtual bool Calc_EffMatPos(int ny, const unsigned int* pos, double* EffMat, const std::vector<CSPrimitives*>& vPrims) const;

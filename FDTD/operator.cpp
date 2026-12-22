@@ -17,7 +17,9 @@
 
 #include <fstream>
 #include <atomic>
+#include <array>
 #include <cstring>
+#include <map>
 #include <memory>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -25,6 +27,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include "operator.h"
+#include "edge_field.h"
 #include "tools/useful.h"
 #include "engine.h"
 #include "engine_sse.h"
@@ -41,6 +44,7 @@
 #include "CSPrimBox.h"
 #include "CSPrimCurve.h"
 
+#include "CSPropExcitation.h"
 #include "CSPropMaterial.h"
 #include "CSPropLumpedElement.h"
 
@@ -159,6 +163,7 @@ void Operator::Init()
 	m_Exc = 0;
 	m_TimeStepFactor = 1;
 	SetMaterialAvgMethod(QuarterCell);
+	m_EdgeCorrection = false;
 }
 
 void Operator::Delete()
@@ -1268,6 +1273,9 @@ int Operator::CalcECOperator( DebugFlags debugFlags )
 	Init_EC();
 	InitDataStorage();
 
+	if (m_EdgeCorrection)
+		CalcEdgeCorrection();
+
 	if (Calc_EC()==0)
 		return -1;
 
@@ -1361,6 +1369,10 @@ int Operator::CalcECOperator( DebugFlags debugFlags )
 	// the circuit values are no longer needed, unless the coefficients are computed from them (FreeCoeffs())
 	if (m_ECCoeffs==NULL)
 		FreeEC();
+
+	for (int n=0; n<3; ++n)
+		for (int k=0; k<2; ++k)
+			m_EdgeFactor[k][n].clear();
 
 	m_Coeffs->Finalize();
 
@@ -1818,15 +1830,252 @@ bool Operator::AverageMatQuarterCell(int ny, const unsigned int* pos, double* Ef
 
 bool Operator::Calc_EffMatPos(int ny, const unsigned int* pos, double* EffMat, const std::vector<CSPrimitives*>& vPrims) const
 {
+	bool ok;
 	switch (m_MatAverageMethod)
 	{
 	case QuarterCell:
-		return AverageMatQuarterCell(ny, pos, EffMat, vPrims);
+		ok = AverageMatQuarterCell(ny, pos, EffMat, vPrims);
+		break;
 	case CentralCell:
-		return AverageMatCellCenter(ny, pos, EffMat, vPrims);
+		ok = AverageMatCellCenter(ny, pos, EffMat, vPrims);
+		break;
 	default:
 		throw std::runtime_error(std::string("Operator::") + __func__ + ": Error, unknown material averaging method");
 	}
+	// the metal edges, here for all who use the material: the circuit values and with them the timestep, the PML, the dumps
+	for (int k=0; k<2; ++k)
+	{
+		if (m_EdgeFactor[k][ny].empty())
+			continue;
+		std::unordered_map<size_t, double>::const_iterator it = m_EdgeFactor[k][ny].find(GetECIndex(pos));
+		if (it==m_EdgeFactor[k][ny].end())
+			continue;
+		EffMat[2*k]   *= it->second;
+		EffMat[2*k+1] *= it->second;
+	}
+	return ok;
+}
+
+void Operator::CalcEdgeCorrection()
+{
+	for (int n=0; n<3; ++n)
+		for (int k=0; k<2; ++k)
+			m_EdgeFactor[k][n].clear();
+
+	const CSProperties::PropertyType matType = (CSProperties::PropertyType)(CSProperties::MATERIAL | CSProperties::METAL);
+	auto isMetal = [&](const double* coord, const std::vector<CSPrimitives*>& vPrims) {
+		CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, false);
+		return prop && (prop->GetType()==CSProperties::METAL);
+	};
+
+	// the mesh edges in metal (as CalcPEC_Range()), bit n: direction n
+	std::vector<unsigned char> metal((size_t)numLines[0]*numLines[1]*numLines[2], 0);
+	ParallelForEach(numLines[0], GetBuildThreads(), [&](unsigned int, size_t x) {
+		unsigned int pos[3];
+		double coord[3];
+		pos[0] = x;
+		for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
+		{
+			std::vector<CSPrimitives*> vPrims = this->GetPrimitivesBoundBox(pos[0], pos[1], -1, matType);
+			if (vPrims.empty())
+				continue;
+			for (pos[2]=0; pos[2]<numLines[2]; ++pos[2])
+				for (int n=0; n<3; ++n)
+					if ((pos[n]+1<numLines[n]) && GetYeeCoords(n, pos, coord, false) && isMetal(coord, vPrims))
+						metal[GetECIndex(pos)] |= 1<<n;
+		}
+	});
+
+	typedef std::array<unsigned int,3> Node;
+	typedef std::map<Node, double> Factors;
+	auto edgeMetal = [&](int n, const Node& p) {return (metal[GetECIndex(p.data())] & (1<<n))!=0;};
+	// the cross section of the mesh cell p[t] along t: its nodes are the mesh edges along t, and the
+	// link from the node p to its neighbour in \a u (step s): 1 metal, 0 not, -1 outside of the mesh
+	auto link = [&](int t, const Node& p, int u, int s) {
+		if ((s<0) ? (p[u]==0) : (p[u]+1>=numLines[u]))
+			return -1;
+		Node other = p;
+		other[u] += s;
+		const Node q = (s<0) ? other : p;
+		Node q2 = q;
+		++q2[t];
+		return (edgeMetal(t, other) && edgeMetal(u, q) && edgeMetal(u, q2)) ? 1 : 0;
+	};
+	// the width of the mesh cell next to the line p in \a u, at the end of the mesh the mirrored one
+	auto width = [&](int u, unsigned int p, int s) {
+		if ((s<0) ? (p==0) : (p+1>=numLines[u]))
+			s = -s;
+		return fabs(GetDiscLine(u, p+s)-GetDiscLine(u, p));
+	};
+	// how far the metal reaches from the node p in \a u
+	auto extent = [&](int t, Node p, int u, int s) {
+		const unsigned int start = p[u];
+		int m;
+		while ((m=link(t, p, u, s))==1)
+			p[u] += s;
+		return (m<0) ? 1e200 : fabs(GetDiscLine(u, p[u])-GetDiscLine(u, start));
+	};
+
+	// the same cells repeat along an edge; float: despite the rounding of the mesh lines
+	std::map<std::array<float,5>, double> known;
+	auto factor = [&](bool ahead, double d, double out, double in, double t) {
+		t = std::min(t, 1e3*std::max(d, std::max(out, in)));
+		const std::array<float,5> key = {{(float)ahead, (float)d, (float)out, (float)in, (float)t}};
+		std::map<std::array<float,5>, double>::const_iterator it = known.find(key);
+		if (it!=known.end())
+			return it->second;
+		const double f = ahead ? Edge_Field::FactorAhead(d, out, in, t) : Edge_Field::FactorAbove(d, out, in, t);
+		known[key] = f;
+		return f;
+	};
+
+	Factors eps[3], mue[3];
+	auto multiply = [](Factors& m, const Node& p, double f) {m.insert(std::make_pair(p, 1.0)).first->second *= f;};
+	for (int t=0; t<3; ++t)
+	{
+		const int c[2] = {(t+1)%3, (t+2)%3};
+		Factors cell[3];   // the factors in the mesh cells along t, of both edges if a gap is one cell wide
+		Node p;
+		for (p[0]=0; p[0]<numLines[0]; ++p[0])
+			for (p[1]=0; p[1]<numLines[1]; ++p[1])
+				for (p[2]=0; p[2]<numLines[2]; ++p[2])
+				{
+					if (!edgeMetal(t, p))
+						continue;
+					// the metal goes on in \a dir, outside of the mesh as inside
+					int dir[2] = {0, 0}, count[2] = {0, 0};
+					for (int i=0; i<2; ++i)
+					{
+						int m[2] = {link(t, p, c[i], -1), link(t, p, c[i], 1)};
+						if (m[0]<0)
+							m[0] = m[1];
+						if (m[1]<0)
+							m[1] = m[0];
+						count[i] = (m[0]==1) + (m[1]==1);
+						dir[i] = (m[1]==1) ? 1 : -1;
+					}
+					int l;            // the plate along c[l], its thickness along the other one
+					double thick = 0;
+					if (count[0]+count[1]==1)
+						l = (count[0]==1) ? 0 : 1;
+					else if ((count[0]==1) && (count[1]==1))
+					{
+						Node q0 = p, q1 = p;
+						q0[c[0]] += dir[0];
+						q1[c[1]] += dir[1];
+						if ((link(t, q0, c[1], dir[1])!=1) || (link(t, q1, c[0], dir[0])!=1))
+							continue;   // two sheets that meet
+						const double e[2] = {extent(t, p, c[0], dir[0]), extent(t, p, c[1], dir[1])};
+						l = (e[1]>e[0]) ? 1 : 0;
+						thick = e[1-l];
+					}
+					else
+						continue;
+					const int u = c[l], v = c[1-l];
+					const int su = dir[l], sv = (thick>0) ? dir[1-l] : -1;   // to the metal
+
+					// only if the metal ends at the mesh line, not between it and the next one
+					double coord[3], test[3];
+					GetYeeCoords(t, p.data(), coord, false);
+					std::vector<CSPrimitives*> vPrims = this->GetPrimitivesBoundBox(p[0], p[1], p[2], matType);
+					std::copy(coord, coord+3, test);
+					test[u] -= su*0.02*width(u, p[u], -su);
+					bool onLine = !isMetal(test, vPrims);
+					if (onLine && (thick>0))
+					{
+						std::copy(coord, coord+3, test);
+						test[v] -= sv*0.02*width(v, p[v], -sv);
+						onLine = !isMetal(test, vPrims);
+					}
+					if (!onLine)
+						continue;
+
+					auto correct = [&](int n, int s, double f) {
+						if ((s<0) ? (p[n]==0) : (p[n]+1>=numLines[n]))
+							return;
+						Node q = p;
+						if (s<0)
+							--q[n];
+						multiply(cell[n], q, f);
+					};
+					const double u_out = width(u, p[u], -su), u_in = width(u, p[u], su);
+					const double v_out = width(v, p[v], -sv), v_in = width(v, p[v], sv);
+					correct(u, -su, factor(true, u_out, v_out/2, v_in/2, thick));
+					correct(v, -sv, factor(false, v_out, u_out/2, u_in/2, thick));
+					if (thick==0)
+						correct(v, sv, factor(false, v_in, u_out/2, u_in/2, 0));
+				}
+
+		// the permeability is on the face of the cell, the permittivity at its two ends: from the cells on both sides
+		for (int i=0; i<2; ++i)
+		{
+			const int n = c[i];
+			Factors ends;
+			for (Factors::const_iterator it=cell[n].begin(); it!=cell[n].end(); ++it)
+			{
+				multiply(mue[c[1-i]], it->first, 1/it->second);
+				const unsigned int k = it->first[t];
+				const double w = width(t, k, 1);
+				Node q = it->first;
+				ends[q] += (it->second-1) * ((k==0) ? 1 : w/(w+width(t, k, -1)));
+				++q[t];
+				ends[q] += (it->second-1) * ((k+2>=numLines[t]) ? 1 : w/(w+width(t, k+1, 1)));
+				// the face behind the last line is not updated, but the timestep looks at it
+				if (k+2>=numLines[t])
+					multiply(mue[c[1-i]], q, 1/it->second);
+			}
+			for (Factors::const_iterator it=ends.begin(); it!=ends.end(); ++it)
+				multiply(eps[n], it->first, 1+it->second);
+		}
+	}
+
+	// not where a field is excited
+	std::vector<CSProperties*> excitations = CSX->GetPropertyByType(CSProperties::EXCITATION);
+	for (size_t i=0; i<excitations.size(); ++i)
+	{
+		CSPropExcitation* exc = excitations[i]->ToExcitation();
+		if ((exc==NULL) || !exc->GetEnabled() || (exc->GetExcitType()>1))
+			continue;
+		for (size_t j=0; j<exc->GetQtyPrimitives(); ++j)
+		{
+			CSPrimCurve* curve = exc->GetPrimitive(j)->ToCurve();
+			for (size_t k=1; curve && (k<curve->GetNumberOfPoints()); ++k)
+			{
+				double p1[3], p2[3];
+				curve->GetPoint(k-1, p1, m_MeshType);
+				curve->GetPoint(k, p2, m_MeshType);
+				const Grid_Path path = FindPath(p1, p2);
+				for (size_t m=0; m<path.dir.size(); ++m)
+				{
+					const Node q = {{path.posPath[0].at(m), path.posPath[1].at(m), path.posPath[2].at(m)}};
+					eps[path.dir.at(m)].erase(q);
+				}
+			}
+		}
+	}
+	size_t count = 0;
+	for (int k=0; k<2; ++k)
+		for (int n=0; n<3; ++n)
+		{
+			const Factors& f = (k==0) ? eps[n] : mue[n];
+			for (Factors::const_iterator it=f.begin(); it!=f.end(); ++it)
+			{
+				unsigned int pos[3] = {it->first[0], it->first[1], it->first[2]};
+				double coord[3];
+				if (!excitations.empty() && GetYeeCoords(n, pos, coord, (k==1)))
+				{
+					CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, this->GetPrimitivesBoundBox(pos[0], pos[1], pos[2], CSProperties::EXCITATION), false);
+					CSPropExcitation* exc = prop ? prop->ToExcitation() : NULL;
+					if (exc && exc->GetEnabled() && exc->GetActiveDir(n) && (exc->GetExcitType()/2==k))
+						continue;
+				}
+				// rounded: equal cells stay one entry of the material table
+				m_EdgeFactor[k][n][GetECIndex(pos)] = round(it->second*1e6)/1e6;
+				count += (k==0);
+			}
+		}
+	if (g_settings.GetVerboseLevel()>0)
+		cout << "Operator: field correction of " << count << " mesh edges at metal edges" << endl;
 }
 
 bool Operator::Calc_LumpedElements()

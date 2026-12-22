@@ -94,6 +94,17 @@ class Test_Write2XML(unittest.TestCase):
         fdtd_el = ET.parse(self.fn).getroot().find('FDTD')
         self.assertAlmostEqual(float(fdtd_el.get('TimeStepFactor')), 0.5)
 
+    def test_edge_correction_in_xml(self):
+        self.fdtd.Write2XML(self.fn)
+        self.assertIsNone(ET.parse(self.fn).getroot().find('FDTD').get('EdgeCorrection'))
+        self.fdtd.SetEdgeCorrection(True)
+        self.fdtd.Write2XML(self.fn)
+        self.assertEqual(ET.parse(self.fn).getroot().find('FDTD').get('EdgeCorrection'), '1')
+        fdtd = openEMS()
+        self.assertTrue(fdtd.ReadFromXML(self.fn))
+        fdtd.Write2XML(self.fn)
+        self.assertEqual(ET.parse(self.fn).getroot().find('FDTD').get('EdgeCorrection'), '1')
+
     def test_end_criteria_in_xml(self):
         self.fdtd.Write2XML(self.fn)
         fdtd_el = ET.parse(self.fn).getroot().find('FDTD')
