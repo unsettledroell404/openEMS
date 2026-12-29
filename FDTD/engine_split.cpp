@@ -17,6 +17,7 @@
 
 #include "engine_split.h"
 #include "tools/denormal.h"
+#include "tools/mpi_ranks.h"
 
 #include <condition_variable>
 #include <exception>
@@ -131,6 +132,11 @@ Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Sla
 	for (size_t n=0; n<e->m_Parts.size(); ++n)
 	{
 		Part* part = e->m_Parts[n].get();
+		if (part->slab.rank!=g_mpi.Rank())
+			continue;
+		if (e->m_First==NULL)
+			e->m_First = part;
+		e->m_Last = part;
 		part->worker.Start([part, n, &prepare]()
 		{
 			prepare(n);
@@ -139,11 +145,19 @@ Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Sla
 		if (std::exception_ptr error = part->worker.Wait())
 			std::rethrow_exception(error);
 	}
+	if (e->m_First==NULL)
+		throw std::logic_error("Engine_Split::New: no slab for this rank");
+	if (g_mpi.Enabled() && (g_mpi.Rank()==0))
+		for (std::unique_ptr<Line[]>& lines : e->m_Lines)
+			lines.reset(new Line[e->numLines[0]]);
 	return e.release();
 }
 
 Engine_Split::~Engine_Split()
 {
+	// the other ranks follow once rank 0 is set up
+	if (m_Lines[0])
+		Tell(QUIT);
 	// each on its thread, as it was created
 	RunAll([](Part& part) {part.eng.reset();});
 }
@@ -153,6 +167,8 @@ void Engine_Split::RunAll(const std::function<void(Part&)>& fn) const
 	for (const std::unique_ptr<Part>& part : m_Parts)
 	{
 		Part* p = part.get();
+		if (!p->eng)
+			continue;   // of another rank
 		p->worker.Start([p, &fn]() {fn(*p);});
 	}
 	std::exception_ptr error;
@@ -177,18 +193,41 @@ void Engine_Split::Step(Part& part)
 		part.eng->ReadCurrents(part.Local(part.slab.end-1), part.lastLine[next].data());
 }
 
-bool Engine_Split::IterateTS(unsigned int iterTS)
+void Engine_Split::ExchangeRanks()
+{
+	if (!g_mpi.Enabled())
+		return;
+	const int last = numTS%2;
+	Part* lower = m_First->lower;
+	Part* upper = m_Last->upper;
+	const int down = lower ? lower->slab.rank : -1;
+	const int up = upper ? upper->slab.rank : -1;
+	const size_t plane = m_First->firstLine[last].size();
+	g_mpi.SendReceive(m_Last->lastLine[last].data(), up, lower ? lower->lastLine[last].data() : NULL, down, plane);
+	g_mpi.SendReceive(m_First->firstLine[last].data(), down, upper ? upper->firstLine[last].data() : NULL, up, plane);
+}
+
+void Engine_Split::Iterate(unsigned int iterTS)
 {
 	for (unsigned int n=0; n<iterTS; ++n)
 	{
 		RunAll([this](Part& part) {Step(part);});
 		++numTS;
+		ExchangeRanks();
 	}
+}
+
+bool Engine_Split::IterateTS(unsigned int iterTS)
+{
+	Tell(ITERATE, iterTS);
+	ForgetLines();
+	Iterate(iterTS);
 	return true;
 }
 
 void Engine_Split::NextInterval(float curr_speed)
 {
+	Tell(NEXT_INTERVAL, curr_speed);
 	RunAll([curr_speed](Part& part) {part.eng->NextInterval(curr_speed);});
 }
 
@@ -197,60 +236,174 @@ void Engine_Split::UpdateHostMirror()
 	RunAll([](Part& part) {part.eng->UpdateHostMirror();});
 }
 
+void Engine_Split::Tell(Command cmd, double a, double b, double c, double d, double e, double f) const
+{
+	if (!g_mpi.Enabled())
+		return;
+	double msg[7] = {(double)cmd, a, b, c, d, e, f};
+	g_mpi.Broadcast(msg, 7);
+}
+
+void Engine_Split::Serve()
+{
+	while (true)
+	{
+		double msg[7];
+		g_mpi.Broadcast(msg, 7);
+		switch ((Command)(int)msg[0])
+		{
+		case ITERATE:
+			Iterate((unsigned int)msg[1]);
+			break;
+		case NEXT_INTERVAL:
+			RunAll([&msg](Part& part) {part.eng->NextInterval(msg[1]);});
+			break;
+		case READ_LINE:
+			SendLine(msg[1]!=0, (unsigned int)msg[2]);
+			break;
+		case SET_VALUE:
+			SetValue(msg[1]!=0, (unsigned int)msg[2], (unsigned int)msg[3], (unsigned int)msg[4], (unsigned int)msg[5], msg[6]);
+			break;
+		case ENERGY:
+		{
+			const unsigned int numNodes[3] = {(unsigned int)msg[1], (unsigned int)msg[2], (unsigned int)msg[3]};
+			std::vector<double> sums(2*m_Parts.size());
+			CalcEnergy(numNodes, sums.data());
+			break;
+		}
+		case QUIT:
+			return;
+		}
+	}
+}
+
+void Engine_Split::SendLine(bool curr, unsigned int x) const
+{
+	const Part* part = m_Owner[x];
+	if (!part->eng)
+		return;
+	std::vector<FDTD_FLOAT> data(3*(size_t)numLines[1]*numLines[2]);
+	const unsigned int local = part->Local(x);
+	size_t i = 0;
+	for (unsigned int n=0; n<3; ++n)
+		for (unsigned int y=0; y<numLines[1]; ++y)
+			for (unsigned int z=0; z<numLines[2]; ++z)
+				data[i++] = curr ? part->eng->GetCurr(n, local, y, z) : part->eng->GetVolt(n, local, y, z);
+	g_mpi.Send(data.data(), data.size(), 0);
+}
+
+FDTD_FLOAT Engine_Split::ReadRemote(bool curr, unsigned int n, unsigned int x, unsigned int y, unsigned int z) const
+{
+	Line& line = m_Lines[curr ? 1 : 0][x];
+	if (!line.valid.load(std::memory_order_acquire))
+	{
+		// the threads of a dump read at the same time
+		std::lock_guard<std::mutex> lock(m_LineMutex);
+		if (!line.valid.load(std::memory_order_relaxed))
+		{
+			Tell(READ_LINE, curr, x);
+			line.data.resize(3*(size_t)numLines[1]*numLines[2]);
+			g_mpi.Receive(line.data.data(), line.data.size(), m_Owner[x]->slab.rank);
+			line.valid.store(true, std::memory_order_release);
+		}
+	}
+	return line.data[LineIndex(n, y, z)];
+}
+
+void Engine_Split::ForgetLines()
+{
+	for (std::unique_ptr<Line[]>& lines : m_Lines)
+		if (lines)
+			for (unsigned int x=0; x<numLines[0]; ++x)
+				lines[x].valid = false;
+}
+
 FDTD_FLOAT Engine_Split::GetVolt(unsigned int n, unsigned int x, unsigned int y, unsigned int z) const
 {
 	const Part* part = m_Owner[x];
-	return part->eng->GetVolt(n, part->Local(x), y, z);
+	return part->eng ? part->eng->GetVolt(n, part->Local(x), y, z) : ReadRemote(false, n, x, y, z);
 }
 
 FDTD_FLOAT Engine_Split::GetCurr(unsigned int n, unsigned int x, unsigned int y, unsigned int z) const
 {
 	const Part* part = m_Owner[x];
-	return part->eng->GetCurr(n, part->Local(x), y, z);
+	return part->eng ? part->eng->GetCurr(n, part->Local(x), y, z) : ReadRemote(true, n, x, y, z);
+}
+
+void Engine_Split::SetValue(bool curr, unsigned int n, unsigned int x, unsigned int y, unsigned int z, FDTD_FLOAT value)
+{
+	Part* part = m_Owner[x];
+	if (part->eng && curr)
+		part->eng->SetCurr(n, part->Local(x), y, z, value);
+	else if (part->eng)
+		part->eng->SetVolt(n, part->Local(x), y, z, value);
+	else if (m_Lines[0])
+		m_Lines[curr ? 1 : 0][x].valid = false;
 }
 
 void Engine_Split::SetVolt(unsigned int n, unsigned int x, unsigned int y, unsigned int z, FDTD_FLOAT value)
 {
-	Part* part = m_Owner[x];
-	part->eng->SetVolt(n, part->Local(x), y, z, value);
+	Tell(SET_VALUE, false, n, x, y, z, value);
+	SetValue(false, n, x, y, z, value);
 }
 
 void Engine_Split::SetCurr(unsigned int n, unsigned int x, unsigned int y, unsigned int z, FDTD_FLOAT value)
 {
-	Part* part = m_Owner[x];
-	part->eng->SetCurr(n, part->Local(x), y, z, value);
+	Tell(SET_VALUE, true, n, x, y, z, value);
+	SetValue(true, n, x, y, z, value);
+}
+
+//! The energy sums (E, H) of every slab, on rank 0
+void Engine_Split::CalcEnergy(const unsigned int numNodes[3], double* sums) const
+{
+	RunAll([&](Part& part)
+	{
+		size_t n = 0;
+		while (m_Parts[n].get()!=&part)
+			++n;
+		double& E = sums[2*n];
+		double& H = sums[2*n+1];
+		// the lines it owns: all up to the last one, without those before the first
+		const unsigned int first = part.Local(part.slab.begin);
+		unsigned int nodes[3] = {part.Local(std::min(part.slab.end, numNodes[0])), numNodes[1], numNodes[2]};
+		if (part.eng->CalcFastEnergy(nodes, E, H))
+		{
+			double E0 = 0, H0 = 0;
+			nodes[0] = first;
+			if ((first>0) && part.eng->CalcFastEnergy(nodes, E0, H0))
+			{
+				E -= E0;
+				H -= H0;
+			}
+			return;
+		}
+		// the engine leaves it to Engine_Interface_FDTD
+		E = H = 0;
+		for (unsigned int x=first; x<nodes[0]; ++x)
+			for (unsigned int y=0; y<nodes[1]; ++y)
+				for (unsigned int z=0; z<nodes[2]; ++z)
+					for (unsigned int c=0; c<3; ++c)
+					{
+						const FDTD_FLOAT volt = part.eng->GetVolt(c, x, y, z);
+						const FDTD_FLOAT curr = part.eng->GetCurr(c, x, y, z);
+						E += volt*volt;
+						H += curr*curr;
+					}
+	});
+	if (g_mpi.Enabled())
+		g_mpi.Sum(sums, 2*m_Parts.size());
 }
 
 bool Engine_Split::CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const
 {
-	struct Sum {bool ok; double E, H;};
-	std::vector<Sum> sums(m_Parts.size());
-	RunAll([&](Part& part)
-	{
-		// the lines it owns: all up to the last one, without those before the first
-		size_t n = 0;
-		while (m_Parts[n].get()!=&part)
-			++n;
-		Sum& sum = sums[n];
-		unsigned int nodes[3] = {part.Local(std::min(part.slab.end, numNodes[0])), numNodes[1], numNodes[2]};
-		sum.E = sum.H = 0;
-		sum.ok = part.eng->CalcFastEnergy(nodes, sum.E, sum.H);
-		nodes[0] = part.Local(part.slab.begin);
-		if (sum.ok && (nodes[0]>0))
-		{
-			double E = 0, H = 0;
-			sum.ok = part.eng->CalcFastEnergy(nodes, E, H);
-			sum.E -= E;
-			sum.H -= H;
-		}
-	});
+	Tell(ENERGY, numNodes[0], numNodes[1], numNodes[2]);
+	std::vector<double> sums(2*m_Parts.size());
+	CalcEnergy(numNodes, sums.data());
 	E_energy = H_energy = 0;
-	for (const Sum& sum : sums)
+	for (size_t n=0; n<m_Parts.size(); ++n)
 	{
-		if (!sum.ok)
-			return false;
-		E_energy += sum.E;
-		H_energy += sum.H;
+		E_energy += sums[2*n];
+		H_energy += sums[2*n+1];
 	}
 	return true;
 }

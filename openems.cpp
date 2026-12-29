@@ -30,6 +30,7 @@
 #include "FDTD/operator_cylindermultigrid.h"
 #include "FDTD/operator_slab.h"
 #include "FDTD/engine_split.h"
+#include "tools/mpi_ranks.h"
 #include "FDTD/engine_sse.h"
 #include "FDTD/extensions/operator_ext_excitation.h"
 #include "FDTD/extensions/operator_ext_tfsf.h"
@@ -1391,6 +1392,11 @@ void openEMS::SetupModel(Operator* op, int bc[6], Operator_Ext_SteadyState** ssd
 		SetupAbsorbingSheets(op);
 }
 
+bool openEMS::IsSplit() const
+{
+	return (m_split>1) || g_mpi.Enabled();
+}
+
 std::vector<unsigned int> openEMS::GetSplitCuts() const
 {
 	const unsigned int lines = FDTD_Op->GetNumberOfLines(0, true);
@@ -1421,12 +1427,13 @@ std::vector<unsigned int> openEMS::GetSplitCuts() const
 					forbid((int)uiStart[0]-(int)margin, uiStop[0]+margin+1);
 			}
 
+	const int slabs = (m_split>1) ? m_split : g_mpi.Size();
 	std::vector<unsigned int> cuts = m_splitCuts;
 	if (cuts.empty())
-		for (int n=1; n<m_split; ++n)
+		for (int n=1; n<slabs; ++n)
 		{
 			// the allowed line next to an equal share
-			const unsigned int share = (size_t)lines*n/m_split;
+			const unsigned int share = (size_t)lines*n/slabs;
 			unsigned int best = 0;
 			for (unsigned int x=1; x<lines; ++x)
 				if (allowed[x] && ((best==0) || (std::abs((int)x-(int)share)<std::abs((int)best-(int)share))))
@@ -1453,16 +1460,28 @@ std::vector<Engine_Slab> openEMS::SetupSlabs()
 	std::vector<unsigned int> begin = GetSplitCuts();
 	begin.insert(begin.begin(), 0);
 	begin.push_back(lines);
+	const size_t numSlabs = begin.size()-1;
+	if (numSlabs<(size_t)g_mpi.Size())
+		throw std::runtime_error("--split: fewer slabs than MPI ranks");
 
 	std::vector<Engine_Slab> slabs;
-	for (size_t n=0; n+1<begin.size(); ++n)
+	for (size_t n=0; n<numSlabs; ++n)
 	{
 		Engine_Slab slab;
+		slab.rank = n*g_mpi.Size()/numSlabs;
 		slab.begin = begin[n];
 		slab.end = begin[n+1];
 		slab.first = (n>0) ? slab.begin-Engine_Split::Margin : 0;
 		const unsigned int last = std::min(slab.end-1+Engine_Split::Margin, lines-1);
-		cout << "Split: slab " << n << " with the x lines " << slab.begin << " to " << slab.end-1 << endl;
+		cout << "Split: slab " << n << " with the x lines " << slab.begin << " to " << slab.end-1;
+		if (g_mpi.Enabled())
+			cout << " on rank " << slab.rank;
+		cout << endl;
+		if (slab.rank!=g_mpi.Rank())
+		{
+			slabs.push_back(slab);
+			continue;
+		}
 		if (CylinderCoords)
 			slab.op.reset(Operator_Slab<Operator_Cylinder>::New(FDTD_Op, slab.first, last, m_engine_numThreads));
 		else
@@ -1508,7 +1527,7 @@ int openEMS::SetupFDTD()
 			m_CSX->SetCoordInputType(CYLINDRICAL); //tell CSX to use cylinder-coords
 		}
 
-	if (m_debugCSX)
+	if (m_debugCSX && (g_mpi.Rank()==0))
 		m_CSX->Write2XML("debugCSX.xml");
 
 	//*************** setup operator ************//
@@ -1535,9 +1554,14 @@ int openEMS::SetupFDTD()
 	if (m_debugPEC)
 		debugFlags |= Operator::debugPEC;
 
+	if (g_mpi.Rank()>0)
+		debugFlags = Operator::None;   // rank 0 writes the files
+
 	FDTD_Op->CalcECOperator( debugFlags );
 	for (Engine_Slab& slab : slabs)
 	{
+		if (!slab.op)
+			continue;   // of another rank
 		slab.op->SetTimestep(FDTD_Op->GetTimestep());
 		slab.op->SetTimestepFactor(1);
 		slab.op->CalcECOperator();
@@ -1552,8 +1576,11 @@ int openEMS::SetupFDTD()
 
 	const unsigned int maxTS = GetMaxTimesteps();
 	m_Exc->buildExcitationSignal(maxTS);
-	m_Exc->DumpVoltageExcite("et");
-	m_Exc->DumpCurrentExcite("ht");
+	if (g_mpi.Rank()==0)
+	{
+		m_Exc->DumpVoltageExcite("et");
+		m_Exc->DumpCurrentExcite("ht");
+	}
 
 	timeval OpDoneTime;
 	gettimeofday(&OpDoneTime,NULL);
@@ -1599,10 +1626,11 @@ int openEMS::SetupFDTD()
 		if (IsSplit())
 		{
 			const int device = g_settings.GetGPUDevice();
+			const size_t numSlabs = std::count_if(slabs.begin(), slabs.end(), [](const Engine_Slab& slab) {return slab.op!=NULL;});
 			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, [&](size_t n)
 			{
 				Operator* op = slabs[n].op.get();
-				op->SetNumThreads(std::max<size_t>(1, AvailableThreads()/slabs.size()));
+				op->SetNumThreads(std::max<size_t>(1, AvailableThreads()/numSlabs));
 				if (op->GetEngineType()!=Engine::GPU)
 					return;
 				if (!m_splitDevices.empty())
@@ -1623,6 +1651,9 @@ int openEMS::SetupFDTD()
 		// e.g. the GPU engine without a device: do not run something else instead
 		throw std::runtime_error(string("creating the FDTD engine failed: ") + e.what());
 	}
+
+	if (g_mpi.Rank()>0)
+		return 0;   // rank 0 has the probes, the dumps and the end criteria, see RunFDTD()
 
 	if (Op_Ext_SSD)
 	{
@@ -1717,6 +1748,12 @@ static const double EXACT_ENDCRIT_TIME = 60;
 
 void openEMS::RunFDTD()
 {
+	if (g_mpi.Rank()>0)
+	{
+		dynamic_cast<Engine_Split&>(*FDTD_Eng).Serve();
+		return;
+	}
+
 	if ((FDTD_Op==NULL) || (FDTD_Eng==NULL) || (PA==NULL))
 	{
 		cerr << "openEMS::RunFDTD: Error: no simulation is set up, run SetupFDTD() first!" << endl;

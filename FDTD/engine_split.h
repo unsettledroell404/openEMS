@@ -20,14 +20,17 @@
 
 #include "engine.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 //! A slab of the mesh, see Engine_Split
 struct Engine_Slab
 {
-	std::shared_ptr<Operator> op;   //!< built, with a mesh of its own (Operator_Slab)
+	std::shared_ptr<Operator> op;   //!< built, with a mesh of its own (Operator_Slab); NULL if another rank runs it
+	int rank;                       //!< the MPI rank that runs it, 0 without MPI
 	unsigned int first;             //!< the line of the whole mesh that is the first of the slab
 	unsigned int begin, end;        //!< the lines of the whole mesh the slab owns
 };
@@ -49,6 +52,11 @@ struct Engine_Slab
 
   Each slab has a thread, which creates its engine and runs it: a GPU engine belongs to the
   device its thread has selected.
+
+  With MPI (g_mpi) each rank runs some consecutive slabs, and the ranks exchange the planes
+  between them. Rank 0 has the simulation: the other ranks follow it (Serve()). It reads their
+  fields with GetVolt() and GetCurr() as those of its own slabs, so that nothing that reads
+  the fields has to know of MPI.
   */
 class Engine_Split : public Engine
 {
@@ -75,6 +83,9 @@ public:
 	virtual void UpdateHostMirror();
 	virtual bool CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const;
 
+	//! Of the ranks but the first: do what rank 0 does, until it deletes its engine
+	void Serve();
+
 protected:
 	Engine_Split(const Operator* op);
 
@@ -86,6 +97,32 @@ protected:
 	//! Run \a fn for every slab on its thread, and wait for all
 	void RunAll(const std::function<void(Part&)>& fn) const;
 	void Step(Part& part);
+	void Iterate(unsigned int iterTS);
+
+	Part* m_First = NULL;   //!< of the slabs of this rank
+	Part* m_Last = NULL;
+	//! The planes between the slabs of this rank and those of its neighbours
+	void ExchangeRanks();
+
+	enum Command {ITERATE, NEXT_INTERVAL, READ_LINE, SET_VALUE, ENERGY, QUIT};
+	//! Rank 0: have the other ranks do it, too
+	void Tell(Command cmd, double a=0, double b=0, double c=0, double d=0, double e=0, double f=0) const;
+	void CalcEnergy(const unsigned int numNodes[3], double* sums) const;
+	void SetValue(bool curr, unsigned int n, unsigned int x, unsigned int y, unsigned int z, FDTD_FLOAT value);
+	void SendLine(bool curr, unsigned int x) const;
+
+	//! Rank 0: a line of another rank, from its first read until the next timestep
+	struct Line
+	{
+		std::vector<FDTD_FLOAT> data;
+		std::atomic<bool> valid;
+		Line() : valid(false) {}
+	};
+	mutable std::unique_ptr<Line[]> m_Lines[2];   //!< voltages and currents, by x line
+	mutable std::mutex m_LineMutex;
+	size_t LineIndex(unsigned int n, unsigned int y, unsigned int z) const {return ((size_t)n*numLines[1]+y)*numLines[2]+z;}
+	FDTD_FLOAT ReadRemote(bool curr, unsigned int n, unsigned int x, unsigned int y, unsigned int z) const;
+	void ForgetLines();
 };
 
 #endif // ENGINE_SPLIT_H

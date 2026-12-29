@@ -209,7 +209,7 @@ protected:
 	int m_split;                                  //!< the number of slabs along x, each run by an engine of its own (Engine_Split)
 	std::vector<unsigned int> m_splitCuts;        //!< the first line of every slab but the first; empty: chosen
 	std::vector<int> m_splitDevices;              //!< the GPU of every slab; empty: --gpu-device
-	bool IsSplit() const {return (m_split>1);}
+	bool IsSplit() const;
 	//! The operators of the slabs, set up like FDTD_Op but not built
 	std::vector<Engine_Slab> SetupSlabs();
 	//! The first line of every slab but the first; throws if the mesh cannot be cut there

@@ -16,12 +16,15 @@
 */
 
 #include <iostream>
+#include <chrono>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "openems.h"
 
 #include "tools/global.h"
+#include "tools/mpi_ranks.h"
 
 #ifndef GIT_VERSION
 #define GIT_VERSION "unknown:compiled@" __DATE__
@@ -29,11 +32,12 @@
 
 using namespace std;
 
-int main(int argc, const char* argv[])
+static int run(int argc, const char* argv[])
 {
 	openEMS FDTD;
 
-	openEMS::WelcomeScreen();
+	if (g_mpi.Rank()==0)
+		openEMS::WelcomeScreen();
 
 	if (argc<=1)
 	{
@@ -62,4 +66,47 @@ int main(int argc, const char* argv[])
 	}
 
 	return 0;
+}
+
+int main(int argc, const char* argv[])
+{
+	try
+	{
+		g_mpi.Init(&argc, const_cast<char***>(&argv));
+	}
+	catch (const std::exception& e)
+	{
+		cerr << "openEMS: Error: " << e.what() << endl;
+		g_mpi.Abort(1);
+		return 1;
+	}
+
+	// the console is for rank 0, the others write a log file each
+	ofstream rankLog;
+	streambuf* coutBuf = cout.rdbuf();
+	streambuf* cerrBuf = cerr.rdbuf();
+	if (g_mpi.Rank()>0)
+	{
+		rankLog.open(g_mpi.RankFileName("openEMS.log").c_str());
+		cout.rdbuf(rankLog.rdbuf());
+		cerr.rdbuf(rankLog.rdbuf());
+	}
+
+	const int ret = run(argc, argv);
+
+	cout.rdbuf(coutBuf);
+	cerr.rdbuf(cerrBuf);
+	if ((ret!=0) && g_mpi.Enabled())
+	{
+		// what all ranks refuse, rank 0 explains: it goes first
+		if (g_mpi.Rank()>0)
+		{
+			this_thread::sleep_for(chrono::seconds(1));
+			cerr << "openEMS: rank " << g_mpi.Rank() << " failed, see " << g_mpi.RankFileName("openEMS.log") << endl;
+		}
+		rankLog.close();
+		g_mpi.Abort(ret);   // the others may wait for this one
+	}
+	g_mpi.Finalize();
+	return ret;
 }
