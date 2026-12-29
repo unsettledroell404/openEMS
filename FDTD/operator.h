@@ -77,6 +77,11 @@ public:
 
 	virtual Engine* CreateEngine();
 	virtual Engine* GetEngine() const {return m_Engine;}
+	//! Take \a eng instead of CreateEngine(), an engine that does not read the coefficients of this operator (Engine_Split): they are freed
+	void SetEngine(Engine* eng) {m_Engine = eng; FreeCoeffs();}
+
+	//! The operator of the whole mesh, if this one is for a slab of it (Operator_Slab), and the line of it that is the first of this one; else this one
+	virtual const Operator* GetWholeOperator(unsigned int& firstLine) const {firstLine = 0; return this;}
 
 	virtual void SetGeometryCSX(ContinuousStructure* geo);
 

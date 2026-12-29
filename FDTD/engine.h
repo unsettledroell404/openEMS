@@ -107,6 +107,14 @@ public:
 		curr(n, pos[0], pos[1], pos[2]) = value;
 	}
 
+	//! Make GetVolt() and GetCurr() safe to call from several threads until the next timestep (an engine that reads its fields from a device on demand)
+	virtual void UpdateHostMirror() {}
+
+	//! Copy the y- and z-currents of the x line \a x to \a data (2*ny*nz values), between two timesteps: what a neighbour of this grid needs, see Engine_Split
+	virtual void ReadCurrents(unsigned int x, FDTD_FLOAT* data) const;
+	//! Replace the y- and z-currents of the x line \a x, see ReadCurrents()
+	virtual void WriteCurrents(unsigned int x, const FDTD_FLOAT* data);
+
 	inline size_t GetExtensionCount() {return m_Eng_exts.size();}
 	inline Engine_Extension* GetExtension(size_t nr) {return m_Eng_exts.at(nr);}
 

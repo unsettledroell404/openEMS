@@ -63,6 +63,12 @@ void GPU_Backend_HIP::DeviceDownload(void* host, const void* dev, size_t bytes)
 	d->Flush();
 }
 
+void GPU_Backend_HIP::DeviceUpload(void* dev, const void* host, size_t bytes)
+{
+	HIP_Check(hipMemcpyAsync(dev, host, bytes, hipMemcpyHostToDevice, d->Stream()), "upload");
+	d->Flush();
+}
+
 float* GPU_Backend_HIP::DeviceField(bool currents)
 {
 	return currents ? d->curr : d->volt;

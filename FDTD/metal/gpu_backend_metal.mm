@@ -376,6 +376,14 @@ void GPU_Backend_Metal::DeviceDownload(void* host, const void* dev, size_t bytes
 	std::memcpy(host, (const char*)[buf contents] + offset, bytes);
 }
 
+void GPU_Backend_Metal::DeviceUpload(void* dev, const void* host, size_t bytes)
+{
+	size_t offset;
+	id<MTLBuffer> buf = BufferOf(d->ctx->addresses, dev, offset);
+	d->Flush();
+	std::memcpy((char*)[buf contents] + offset, host, bytes);
+}
+
 float* GPU_Backend_Metal::DeviceField(bool currents)
 {
 	uint64_t address = 0;

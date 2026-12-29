@@ -44,6 +44,8 @@ class ContinuousStructure;
 class Engine_Interface_FDTD;
 class Excitation;
 class Engine_Ext_SteadyState;
+class Operator_Ext_SteadyState;
+struct Engine_Slab;
 
 double CalcDiffTime(timeval t1, timeval t2);
 std::string FormatTime(int sec);
@@ -193,13 +195,25 @@ protected:
 	void CheckMemory() const;
 
 	//! Read boundary conditions from xml element and apply to FDTD operator
-	bool SetupBoundaryConditions();
+	bool SetupBoundaryConditions(Operator* op, int bc[6]);
 	int m_BC_type[6];
 	unsigned int m_PML_size[6];
 	double m_Mur_v_ph[6];
 
 	//! Setup local absorbing boundary conditions
-	void SetupAbsorbingSheets();
+	void SetupAbsorbingSheets(Operator* op);
+
+	//! Set up \a op up to its build: the geometry, the boundary conditions \a bc and the extensions; the steady state detection to \a ssd
+	void SetupModel(Operator* op, int bc[6], Operator_Ext_SteadyState** ssd);
+
+	int m_split;                                  //!< the number of slabs along x, each run by an engine of its own (Engine_Split)
+	std::vector<unsigned int> m_splitCuts;        //!< the first line of every slab but the first; empty: chosen
+	std::vector<int> m_splitDevices;              //!< the GPU of every slab; empty: --gpu-device
+	bool IsSplit() const {return (m_split>1);}
+	//! The operators of the slabs, set up like FDTD_Op but not built
+	std::vector<Engine_Slab> SetupSlabs();
+	//! The first line of every slab but the first; throws if the mesh cannot be cut there
+	std::vector<unsigned int> GetSplitCuts() const;
 
 	//! Check whether or not the FDTD-Operator has to store material data.
 	bool SetupMaterialStorages();

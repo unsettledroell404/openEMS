@@ -370,6 +370,27 @@ bool Engine::IterateTS(unsigned int iterTS)
 	return true;
 }
 
+void Engine::ReadCurrents(unsigned int x, FDTD_FLOAT* data) const
+{
+	for (unsigned int n=1; n<3; ++n)
+		for (unsigned int y=0; y<numLines[1]; ++y)
+			for (unsigned int z=0; z<numLines[2]; ++z)
+				*data++ = curr_ptr ? Engine::GetCurr(n,x,y,z) : GetCurr(n,x,y,z);
+}
+
+void Engine::WriteCurrents(unsigned int x, const FDTD_FLOAT* data)
+{
+	for (unsigned int n=1; n<3; ++n)
+		for (unsigned int y=0; y<numLines[1]; ++y)
+			for (unsigned int z=0; z<numLines[2]; ++z)
+			{
+				if (curr_ptr)
+					Engine::SetCurr(n,x,y,z, *data++);
+				else
+					SetCurr(n,x,y,z, *data++);
+			}
+}
+
 void Engine::NextInterval(float curr_speed)
 {
 	if (m_ThreadPool)

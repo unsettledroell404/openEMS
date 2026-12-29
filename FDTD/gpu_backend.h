@@ -139,6 +139,8 @@ public:
 	virtual void* DeviceAlloc(size_t bytes, const void* host=NULL) = 0;
 	//! Copy \a bytes of the device memory \a dev to \a host, after the work so far (waits for it)
 	virtual void DeviceDownload(void* host, const void* dev, size_t bytes) = 0;
+	//! Copy \a bytes of \a host to the device memory \a dev, after the work so far (waits for it)
+	virtual void DeviceUpload(void* dev, const void* host, size_t bytes) = 0;
 	//! The device voltages (false) or currents (true), ArrayNIJK layout
 	virtual float* DeviceField(bool currents) = 0;
 	//! The main voltage or current update on the cell model of the nodes in \a box: a tile of the temporal blocking, or the whole domain

@@ -57,6 +57,12 @@ void GPU_Backend_SYCL::DeviceDownload(void* host, const void* dev, size_t bytes)
 	d->Flush();
 }
 
+void GPU_Backend_SYCL::DeviceUpload(void* dev, const void* host, size_t bytes)
+{
+	SYCL_Check("upload", [&] {d->Queue().memcpy(dev, host, bytes);});
+	d->Flush();
+}
+
 float* GPU_Backend_SYCL::DeviceField(bool currents)
 {
 	return currents ? d->curr : d->volt;

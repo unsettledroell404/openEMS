@@ -52,6 +52,8 @@ public:
 	virtual double GetTime(bool dualTime=false) const {return ((double)m_Eng->GetNumberOfTimesteps() + (double)dualTime*0.5)*m_Op->GetTimestep();};
 	virtual unsigned int GetNumberOfTimesteps() const {return m_Eng->GetNumberOfTimesteps();}
 
+	virtual void PrepareFieldAccess() {m_Eng->UpdateHostMirror();}
+
 	virtual double CalcFastEnergy() const;
 
 	//! The precomputed evaluation (Field_Gather_FDTD) for the CPU engine, on its fields; NULL for the others

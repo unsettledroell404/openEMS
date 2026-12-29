@@ -729,6 +729,26 @@ void Engine_GPU::CurrentHalfStep()
 	}
 }
 
+void Engine_GPU::ReadCurrents(unsigned int x, FDTD_FLOAT* data) const
+{
+	const size_t plane = (size_t)numLines[1]*numLines[2];
+	for (size_t n=1; n<3; ++n)
+		m_Backend->DeviceDownload(data + (n-1)*plane, m_Backend->DeviceField(true) + (n*numLines[0] + x)*plane, plane*sizeof(FDTD_FLOAT));
+}
+
+void Engine_GPU::WriteCurrents(unsigned int x, const FDTD_FLOAT* data)
+{
+	const size_t plane = (size_t)numLines[1]*numLines[2];
+	for (size_t n=1; n<3; ++n)
+		m_Backend->DeviceUpload(m_Backend->DeviceField(true) + (n*numLines[0] + x)*plane, data + (n-1)*plane, plane*sizeof(FDTD_FLOAT));
+	// the host mirror has the old values
+	if (!m_SharedMemory)
+	{
+		m_StaleCurr.lines.clear();
+		m_StaleCurr.stale = true;
+	}
+}
+
 bool Engine_GPU::CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const
 {
 	return m_Backend->CalcFastEnergy(numNodes, E_energy, H_energy);

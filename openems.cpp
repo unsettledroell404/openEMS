@@ -28,6 +28,8 @@
 #include "tools/denormal.h"
 #include "FDTD/operator_cylinder.h"
 #include "FDTD/operator_cylindermultigrid.h"
+#include "FDTD/operator_slab.h"
+#include "FDTD/engine_split.h"
 #include "FDTD/engine_sse.h"
 #include "FDTD/extensions/operator_ext_excitation.h"
 #include "FDTD/extensions/operator_ext_tfsf.h"
@@ -100,6 +102,7 @@ openEMS::openEMS()
 
 	m_engine = EngineType_SSE; //default engine type
 	m_engine_numThreads = 0;
+	m_split = 1;
 
 	m_Abort = false;
 	m_FDDumpRequest = false;
@@ -274,6 +277,46 @@ void openEMS::collectCommandLineArguments()
 			"printed at --verbose=1 (default: the best device)"
 		)
 		(
+			"split",
+			po::value<int>()->default_value(1)->notifier(
+				[&](int val)
+				{
+					if (val<1)
+						throw std::runtime_error("--split: at least 1");
+					m_split = val;
+				}
+			),
+			"Experimental: split the mesh into this many slabs along x, each run by an engine of its own"
+		)
+		(
+			"split-cuts",
+			po::value<std::string>()->default_value("")->notifier(
+				[&](std::string val)
+				{
+					m_splitCuts.clear();
+					for (double cut : SplitString2Double(val, ','))
+						m_splitCuts.push_back((unsigned int)std::max(cut, 0.0));
+					if (!m_splitCuts.empty())
+						m_split = m_splitCuts.size()+1;
+				}
+			),
+			"Experimental: the mesh lines where the slabs after the first begin, instead of --split"
+		)
+		(
+			"split-devices",
+			po::value<std::string>()->default_value("")->notifier(
+				[&](std::string val)
+				{
+					m_splitDevices.clear();
+					for (double device : SplitString2Double(val, ','))
+						m_splitDevices.push_back((int)device);
+					if (!m_splitDevices.empty() && m_splitCuts.empty())
+						m_split = m_splitDevices.size();
+				}
+			),
+			"Experimental: the GPU devices of the slabs, as --gpu-device, one per slab"
+		)
+		(
 			"numThreads",
 			po::value<int>()->default_value(0)->notifier(
 				[&](int val)
@@ -434,35 +477,35 @@ void openEMS::CheckMemory() const
 	throw std::runtime_error(msg.str());
 }
 
-bool openEMS::SetupBoundaryConditions()
+bool openEMS::SetupBoundaryConditions(Operator* op, int bc[6])
 {
-	FDTD_Op->SetBoundaryCondition(m_BC_type); //operator only knows about PEC and PMC, everything else is defined by extensions (see below)
+	op->SetBoundaryCondition(bc); //operator only knows about PEC and PMC, everything else is defined by extensions (see below)
 
 	/**************************** create all operator/engine extensions here !!!! **********************************/
 	for (int n=0; n<6; ++n)
 	{
-		FDTD_Op->SetBCSize(n, 0);
-		if (m_BC_type[n]==2) //Mur-ABC
+		op->SetBCSize(n, 0);
+		if (bc[n]==2) //Mur-ABC
 		{
-			FDTD_Op->SetBCSize(n, 1);
-			Operator_Ext_Mur_ABC* op_ext_mur = new Operator_Ext_Mur_ABC(FDTD_Op);
+			op->SetBCSize(n, 1);
+			Operator_Ext_Mur_ABC* op_ext_mur = new Operator_Ext_Mur_ABC(op);
 			op_ext_mur->SetDirection(n/2,n%2);
 			if (m_Mur_v_ph[n]>0)
 				op_ext_mur->SetPhaseVelocity(m_Mur_v_ph[n]);
-			FDTD_Op->AddExtension(op_ext_mur);
+			op->AddExtension(op_ext_mur);
 		}
-		if (m_BC_type[n]==3)
-			FDTD_Op->SetBCSize(n, m_PML_size[n]);
+		if (bc[n]==3)
+			op->SetBCSize(n, m_PML_size[n]);
 	}
 
 
 	//create the upml
-	Operator_Ext_UPML::Create_UPML(FDTD_Op, m_BC_type, m_PML_size, string());
+	Operator_Ext_UPML::Create_UPML(op, bc, m_PML_size, string());
 
 	return true;
 }
 
-void openEMS::SetupAbsorbingSheets()
+void openEMS::SetupAbsorbingSheets(Operator* op)
 {
 	vector<CSProperties*>	cs_props;
 	cs_props = m_CSX->GetPropertyByType(CSProperties::ABSORBING_BC);
@@ -477,7 +520,7 @@ void openEMS::SetupAbsorbingSheets()
 		{
 
 			// Attempt to initialize operator extension
-			Operator_Ext_Absorbing_BC* op_ext_abc = new Operator_Ext_Absorbing_BC(FDTD_Op);
+			Operator_Ext_Absorbing_BC* op_ext_abc = new Operator_Ext_Absorbing_BC(op);
 
 			CSPrimitives* cPrimitive = cs_abc_prims.at(sheetIdx);
 
@@ -485,7 +528,7 @@ void openEMS::SetupAbsorbingSheets()
 			// built later on.
 			if (op_ext_abc->SetInitParams(cPrimitive,cABCprops))
 				// Finally, add the extension
-				FDTD_Op->AddExtension(op_ext_abc);
+				op->AddExtension(op_ext_abc);
 			else
 			{
 				cerr << "openEMS::SetupAbsorbingSheets(): Warning: Absorbing sheet #" << sheetIdx << " setup failed.";
@@ -846,7 +889,7 @@ void openEMS::SetupOperator()
 	}
 
 	// the GPU backend first: without a usable device the operator is not worth building
-	const bool gpu = (type==Engine::GPU);
+	const bool gpu = (type==Engine::GPU) && !IsSplit();   // a slab gets its own, see SetupFDTD()
 	GPU_Backend* gpu_backend = NULL;
 	if (gpu)
 	{
@@ -1268,6 +1311,177 @@ ContinuousStructure* openEMS::GetCSX() const
 	return m_CSX;
 }
 
+void openEMS::SetupModel(Operator* op, int bc[6], Operator_Ext_SteadyState** ssd)
+{
+	// default material averaging is quarter cell averaging
+	op->SetQuarterCellMaterialAvg();
+
+	if (m_CellConstantMaterial)
+	{
+		op->SetCellConstantMaterial();
+		if (g_settings.GetVerboseLevel()>0)
+			cout << "Enabling constant cell material assumption." << endl;
+	}
+	op->SetSeamlessMetal(m_SeamlessMetal);
+
+	op->SetExcitationSignal(m_Exc);
+	op->AddExtension(new Operator_Ext_Excitation(op));
+	if (!CylinderCoords)
+		op->AddExtension(new Operator_Ext_TFSF(op));
+
+	op->SetGeometryCSX(m_CSX);
+	// before the build, which can take long on a mesh too large by mistake
+	if (g_settings.GetMemoryCheck() && (op==FDTD_Op))
+		CheckMemory();
+
+	SetupBoundaryConditions(op, bc);
+
+	op->SetTimeStepMethod(m_TS_method);
+
+	if (m_TS>0)
+		op->SetTimestep(m_TS);
+	if (m_TS_fac<1)
+		op->SetTimestepFactor(m_TS_fac);
+
+	// Is a steady state detection requested
+	if (m_Exc->GetSignalPeriod()>0)
+	{
+		cout << "Create a steady state detection using a period of " << m_Exc->GetSignalPeriod() << " s" << endl;
+		Operator_Ext_SteadyState* Op_Ext_SSD = new Operator_Ext_SteadyState(op, m_Exc->GetSignalPeriod());
+		unsigned int pos[3];
+		for (int p=0;p<3;++p)
+			pos[p] = op->GetNumberOfLines(p)/2;
+		Op_Ext_SSD->Add_E_Probe(pos, 0);
+		Op_Ext_SSD->Add_E_Probe(pos, 1);
+		Op_Ext_SSD->Add_E_Probe(pos, 2);
+
+		for (int n=0;n<3;++n)
+		{
+			for (int p=0;p<3;++p)
+				pos[p] = op->GetNumberOfLines(p)/2;
+
+			pos[n] = op->GetNumberOfLines(n)/4;
+			Op_Ext_SSD->Add_E_Probe(pos, 0);
+			Op_Ext_SSD->Add_E_Probe(pos, 1);
+			Op_Ext_SSD->Add_E_Probe(pos, 2);
+
+			pos[n] = op->GetNumberOfLines(n)*3/4;
+			Op_Ext_SSD->Add_E_Probe(pos, 0);
+			Op_Ext_SSD->Add_E_Probe(pos, 1);
+			Op_Ext_SSD->Add_E_Probe(pos, 2);
+		}
+		op->AddExtension(Op_Ext_SSD);
+		*ssd = Op_Ext_SSD;
+	}
+
+	// before the material models: they are built in this order and leave out the edges of the lumped elements
+	if (m_CSX->GetQtyPropertyType(CSProperties::LUMPED_ELEMENT)>0)
+		op->AddExtension(new Operator_Ext_LumpedRLC(op));
+	if (m_CSX->GetQtyPropertyType(CSProperties::LORENTZMATERIAL)>0)
+		op->AddExtension(new Operator_Ext_LorentzMaterial(op));
+	if (m_CSX->GetQtyPropertyType(CSProperties::DEBYEMATERIAL)>0)
+		op->AddExtension(new Operator_Ext_DebyeMaterial(op));
+	if (m_CSX->GetQtyPropertyType(CSProperties::CONDUCTINGSHEET)>0)
+	{
+		// in this order: the sheets leave out the edges of the solid conductors
+		op->AddExtension(new Operator_Ext_SurfaceImpedance(op, m_Exc->GetMaxFreq()));
+		op->AddExtension(new Operator_Ext_ConductingSheet(op, m_Exc->GetMaxFreq()));
+	}
+	if (m_CSX->GetQtyPropertyType(CSProperties::ABSORBING_BC)>0)
+		SetupAbsorbingSheets(op);
+}
+
+std::vector<unsigned int> openEMS::GetSplitCuts() const
+{
+	const unsigned int lines = FDTD_Op->GetNumberOfLines(0, true);
+	const unsigned int margin = Engine_Split::Margin;
+	// where a slab cannot begin: next to what needs all its lines along x in one slab
+	std::vector<bool> allowed(lines, true);
+	auto forbid = [&](int first, int last) {
+		for (int x=std::max(first, 0); (x<=last) && (x<(int)lines); ++x)
+			allowed[x] = false;
+	};
+	auto boundary = [&](int n) {return (int)margin + ((m_BC_type[n]==3) ? (int)m_PML_size[n]+1 : 1);};
+	forbid(0, boundary(0));
+	forbid((int)lines-boundary(1), lines);
+	for (CSProperties::PropertyType type : {CSProperties::LUMPED_ELEMENT, CSProperties::ABSORBING_BC})
+		for (CSProperties* prop : m_CSX->GetPropertyByType(type))
+			for (CSPrimitives* prim : prop->GetAllPrimitives())
+			{
+				double bnd[6] = {0,0,0,0,0,0};
+				prim->GetBoundBox(bnd, true);
+				const double start[3] = {bnd[0], bnd[2], bnd[4]};
+				const double stop[3] = {bnd[1], bnd[3], bnd[5]};
+				unsigned int uiStart[3], uiStop[3];
+				if (FDTD_Op->SnapBox2Mesh(start, stop, uiStart, uiStop, false, true)<0)
+					continue;
+				// a slab has the lines from its cut minus the margin, the one below it those up to the cut plus the margin
+				// a lumped element along x needs all its edges, a sheet normal to x the lines next to it
+				if ((uiStop[0]>uiStart[0]) == (type==CSProperties::LUMPED_ELEMENT))
+					forbid((int)uiStart[0]-(int)margin, uiStop[0]+margin+1);
+			}
+
+	std::vector<unsigned int> cuts = m_splitCuts;
+	if (cuts.empty())
+		for (int n=1; n<m_split; ++n)
+		{
+			// the allowed line next to an equal share
+			const unsigned int share = (size_t)lines*n/m_split;
+			unsigned int best = 0;
+			for (unsigned int x=1; x<lines; ++x)
+				if (allowed[x] && ((best==0) || (std::abs((int)x-(int)share)<std::abs((int)best-(int)share))))
+					best = x;
+			cuts.push_back(best);
+		}
+	for (size_t n=0; n<cuts.size(); ++n)
+	{
+		const unsigned int before = (n>0) ? cuts[n-1] : 0;
+		if ((cuts[n]>=lines) || !allowed[cuts[n]] || (cuts[n]<before+margin))
+			throw std::runtime_error("--split: the mesh cannot be cut at the x line " + std::to_string(cuts[n]) +
+			                         ": too close to another cut, a boundary, a lumped element or an absorbing sheet");
+	}
+	return cuts;
+}
+
+std::vector<Engine_Slab> openEMS::SetupSlabs()
+{
+	if (dynamic_cast<Operator_CylinderMultiGrid*>(FDTD_Op))
+		throw std::runtime_error("--split: not with a cylindrical multi-grid");
+	if (m_Exc->GetSignalPeriod()>0)
+		throw std::runtime_error("--split: not with the steady state detection of a periodic excitation");
+	const unsigned int lines = FDTD_Op->GetNumberOfLines(0, true);
+	std::vector<unsigned int> begin = GetSplitCuts();
+	begin.insert(begin.begin(), 0);
+	begin.push_back(lines);
+
+	std::vector<Engine_Slab> slabs;
+	for (size_t n=0; n+1<begin.size(); ++n)
+	{
+		Engine_Slab slab;
+		slab.begin = begin[n];
+		slab.end = begin[n+1];
+		slab.first = (n>0) ? slab.begin-Engine_Split::Margin : 0;
+		const unsigned int last = std::min(slab.end-1+Engine_Split::Margin, lines-1);
+		cout << "Split: slab " << n << " with the x lines " << slab.begin << " to " << slab.end-1 << endl;
+		if (CylinderCoords)
+			slab.op.reset(Operator_Slab<Operator_Cylinder>::New(FDTD_Op, slab.first, last, m_engine_numThreads));
+		else
+			slab.op.reset(Operator_Slab<Operator>::New(FDTD_Op, slab.first, last, m_engine_numThreads));
+		slab.op->SetEngineType(FDTD_Op->GetEngineType());
+		// a cut is no boundary: the lines at the end of a slab are not used
+		int bc[6];
+		std::copy(m_BC_type, m_BC_type+6, bc);
+		if (slab.begin>0)
+			bc[0] = 0;
+		if (slab.end<lines)
+			bc[1] = 0;
+		Operator_Ext_SteadyState* ssd = NULL;
+		SetupModel(slab.op.get(), bc, &ssd);
+		slabs.push_back(slab);
+	}
+	return slabs;
+}
+
 int openEMS::SetupFDTD()
 {
 	// of a previous setup that was not run
@@ -1300,86 +1514,14 @@ int openEMS::SetupFDTD()
 	//*************** setup operator ************//
 	SetupOperator();
 
-	// default material averaging is quarter cell averaging
-	FDTD_Op->SetQuarterCellMaterialAvg();
-
-	if (m_CellConstantMaterial)
-	{
-		FDTD_Op->SetCellConstantMaterial();
-		if (g_settings.GetVerboseLevel()>0)
-			cout << "Enabling constant cell material assumption." << endl;
-	}
-	FDTD_Op->SetSeamlessMetal(m_SeamlessMetal);
-
 	if (m_Exc==NULL)
 		throw std::runtime_error("no excitation signal is set");
 
-	FDTD_Op->SetExcitationSignal(m_Exc);
-	FDTD_Op->AddExtension(new Operator_Ext_Excitation(FDTD_Op));
-	if (!CylinderCoords)
-		FDTD_Op->AddExtension(new Operator_Ext_TFSF(FDTD_Op));
-
-	FDTD_Op->SetGeometryCSX(m_CSX);
-	// before the build, which can take long on a mesh too large by mistake
-	if (g_settings.GetMemoryCheck())
-		CheckMemory();
-
-	SetupBoundaryConditions();
-
-	FDTD_Op->SetTimeStepMethod(m_TS_method);
-
-	if (m_TS>0)
-		FDTD_Op->SetTimestep(m_TS);
-	if (m_TS_fac<1)
-		FDTD_Op->SetTimestepFactor(m_TS_fac);
-
-	// Is a steady state detection requested
 	Operator_Ext_SteadyState* Op_Ext_SSD = NULL;
-	if (m_Exc->GetSignalPeriod()>0)
-	{
-		cout << "Create a steady state detection using a period of " << m_Exc->GetSignalPeriod() << " s" << endl;
-		Op_Ext_SSD = new Operator_Ext_SteadyState(FDTD_Op, m_Exc->GetSignalPeriod());
-		unsigned int pos[3];
-		for (int p=0;p<3;++p)
-			pos[p] = FDTD_Op->GetNumberOfLines(p)/2;
-		Op_Ext_SSD->Add_E_Probe(pos, 0);
-		Op_Ext_SSD->Add_E_Probe(pos, 1);
-		Op_Ext_SSD->Add_E_Probe(pos, 2);
-
-		for (int n=0;n<3;++n)
-		{
-			for (int p=0;p<3;++p)
-				pos[p] = FDTD_Op->GetNumberOfLines(p)/2;
-
-			pos[n] = FDTD_Op->GetNumberOfLines(n)/4;
-			Op_Ext_SSD->Add_E_Probe(pos, 0);
-			Op_Ext_SSD->Add_E_Probe(pos, 1);
-			Op_Ext_SSD->Add_E_Probe(pos, 2);
-
-			pos[n] = FDTD_Op->GetNumberOfLines(n)*3/4;
-			Op_Ext_SSD->Add_E_Probe(pos, 0);
-			Op_Ext_SSD->Add_E_Probe(pos, 1);
-			Op_Ext_SSD->Add_E_Probe(pos, 2);
-		}
-		FDTD_Op->AddExtension(Op_Ext_SSD);
-	}
-
-	// before the material models: they are built in this order and leave out the edges of the lumped elements
-	if (m_CSX->GetQtyPropertyType(CSProperties::LUMPED_ELEMENT)>0)
-		FDTD_Op->AddExtension(new Operator_Ext_LumpedRLC(FDTD_Op));
-	if (m_CSX->GetQtyPropertyType(CSProperties::LORENTZMATERIAL)>0)
-		FDTD_Op->AddExtension(new Operator_Ext_LorentzMaterial(FDTD_Op));
-	if (m_CSX->GetQtyPropertyType(CSProperties::DEBYEMATERIAL)>0)
-		FDTD_Op->AddExtension(new Operator_Ext_DebyeMaterial(FDTD_Op));
-	if (m_CSX->GetQtyPropertyType(CSProperties::CONDUCTINGSHEET)>0)
-	{
-		// in this order: the sheets leave out the edges of the solid conductors
-		FDTD_Op->AddExtension(new Operator_Ext_SurfaceImpedance(FDTD_Op, m_Exc->GetMaxFreq()));
-		FDTD_Op->AddExtension(new Operator_Ext_ConductingSheet(FDTD_Op, m_Exc->GetMaxFreq()));
-	}
-	if (m_CSX->GetQtyPropertyType(CSProperties::ABSORBING_BC)>0)
-		SetupAbsorbingSheets();
-
+	SetupModel(FDTD_Op, m_BC_type, &Op_Ext_SSD);
+	std::vector<Engine_Slab> slabs;
+	if (IsSplit())
+		slabs = SetupSlabs();
 
 	//check all properties to request material storage during operator creation...
 	SetupMaterialStorages();
@@ -1394,6 +1536,12 @@ int openEMS::SetupFDTD()
 		debugFlags |= Operator::debugPEC;
 
 	FDTD_Op->CalcECOperator( debugFlags );
+	for (Engine_Slab& slab : slabs)
+	{
+		slab.op->SetTimestep(FDTD_Op->GetTimestep());
+		slab.op->SetTimestepFactor(1);
+		slab.op->CalcECOperator();
+	}
 	/*******************************************************************************/
 
 	//reset flags for material storage, if no dump-box resets it to true, it will be cleaned up...
@@ -1448,7 +1596,27 @@ int openEMS::SetupFDTD()
 	//create FDTD engine
 	try
 	{
-		FDTD_Eng = FDTD_Op->CreateEngine();
+		if (IsSplit())
+		{
+			const int device = g_settings.GetGPUDevice();
+			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, [&](size_t n)
+			{
+				Operator* op = slabs[n].op.get();
+				op->SetNumThreads(std::max<size_t>(1, AvailableThreads()/slabs.size()));
+				if (op->GetEngineType()!=Engine::GPU)
+					return;
+				if (!m_splitDevices.empty())
+					g_settings.SetGPUDevice(m_splitDevices.at(n%m_splitDevices.size()));
+				GPU_Backend* backend = GPU_Backend::New(m_engine == EngineType_GPU_Reference ? "reference" : "auto");
+				g_settings.SetGPUDevice(device);
+				if (backend==NULL)
+					throw std::runtime_error("no GPU backend with a usable device is available for --engine=gpu");
+				op->SetGPUBackend(backend);
+			});
+			FDTD_Op->SetEngine(FDTD_Eng);
+		}
+		else
+			FDTD_Eng = FDTD_Op->CreateEngine();
 	}
 	catch (const std::exception& e)
 	{

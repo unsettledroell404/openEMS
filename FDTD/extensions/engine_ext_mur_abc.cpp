@@ -46,12 +46,15 @@ Engine_Ext_Mur_ABC::Engine_Ext_Mur_ABC(Operator_Ext_Mur_ABC* op_ext) :
 
 	//find if some excitation is on this mur-abc and find the max length of this excite, so that the abc can start after the excitation is done...
 	int maxDelay=-1;
-	Operator_Ext_Excitation* Exc_ext = m_Op_mur->m_Op->GetExcitationExtension();
+	//on the whole mesh: every slab of it (Operator_Slab) has to start at the same time
+	unsigned int firstLine;
+	Operator_Ext_Excitation* Exc_ext = m_Op_mur->m_Op->GetWholeOperator(firstLine)->GetExcitationExtension();
+	const unsigned int wholeLineNr = m_LineNr + ((m_ny==0) ? firstLine : 0);
 	if (Exc_ext) //an unused excitation extension is dropped by the operator
 	{
 		for (size_t n=0; n<Exc_ext->GetVoltCount(); ++n)
 		{
-			if ( ((Exc_ext->Volt_dir[n]==m_nyP) || (Exc_ext->Volt_dir[n]==m_nyPP)) && (Exc_ext->Volt_index[m_ny][n]==m_LineNr) )
+			if ( ((Exc_ext->Volt_dir[n]==m_nyP) || (Exc_ext->Volt_dir[n]==m_nyPP)) && (Exc_ext->Volt_index[m_ny][n]==wholeLineNr) )
 			{
 				if ((int)Exc_ext->Volt_delay[n]>maxDelay)
 					maxDelay = (int)Exc_ext->Volt_delay[n];

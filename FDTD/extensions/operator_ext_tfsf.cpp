@@ -148,12 +148,29 @@ bool Operator_Ext_TFSF::BuildExtension()
 		//make it a unit vector
 		m_PropDir[0]/=dir_norm;m_PropDir[1]/=dir_norm;m_PropDir[2]/=dir_norm;
 
-		if (m_Op->SnapBox2Mesh(box->GetStartCoord()->GetNativeCoords(), box->GetStopCoord()->GetNativeCoords(), m_Start, m_Stop)!=3)
+		// the box on the whole mesh; this operator may have a slab of it only
+		unsigned int firstLine;
+		const Operator* whole = m_Op->GetWholeOperator(firstLine);
+		unsigned int start[3], stop[3];
+		if (whole->SnapBox2Mesh(box->GetStartCoord()->GetNativeCoords(), box->GetStopCoord()->GetNativeCoords(), start, stop)!=3)
 		{
 			cerr << "Operator_Ext_TFSF::BuildExtension: Warning, plane wave box dimension is invalid, skipping..." << endl;
 			SetActive(false);
 			return false;
 		}
+		const unsigned int lastLine = firstLine + m_Op->GetNumberOfLines(0,true)-1;
+		if ((stop[0]<firstLine) || (start[0]>lastLine))
+		{
+			SetActive(false);
+			return false;
+		}
+		for (int n=0;n<3;++n)
+		{
+			m_Start[n] = start[n];
+			m_Stop[n] = stop[n];
+		}
+		m_Start[0] = std::max(start[0],firstLine) - firstLine;
+		m_Stop[0] = std::min(stop[0],lastLine) - firstLine;
 
 		m_Frequency = elec->GetFrequency();
 //		if (m_Frequency<=0)
@@ -161,7 +178,7 @@ bool Operator_Ext_TFSF::BuildExtension()
 		if (m_Frequency<=0)
 			m_PhVel=C0/ref_index;
 		else
-			m_PhVel=m_Op->CalcNumericPhaseVelocity(m_Start,m_Stop,m_PropDir,m_Frequency);
+			m_PhVel=whole->CalcNumericPhaseVelocity(start,stop,m_PropDir,m_Frequency);
 
 		if ((m_PhVel<0) || (m_PhVel>C0/ref_index) || std::isnan(m_PhVel))
 		{
@@ -188,13 +205,13 @@ bool Operator_Ext_TFSF::BuildExtension()
 
 			if (m_IncLow[n])
 			{
-				ui_origin[n] = m_Start[n]-1;
+				ui_origin[n] = start[n]-1;
 			}
 			else
 			{
-				ui_origin[n] = m_Stop[n]+1;
+				ui_origin[n] = stop[n]+1;
 			}
-			origin[n] = m_Op->GetDiscLine(n,ui_origin[n]);
+			origin[n] = whole->GetDiscLine(n,ui_origin[n]);
 		}
 
 		double dotEk = (m_E_Amp[0]*m_PropDir[0] + m_E_Amp[1]*m_PropDir[1] + m_E_Amp[2]*m_PropDir[2]);
