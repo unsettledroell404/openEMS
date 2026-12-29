@@ -125,12 +125,91 @@ void Engine_CPU::Reset()
 {
 	Engine::Reset();
 	m_Model.reset();
+	m_LineState.clear();
 	for (int f=0; f<2; ++f)
 		for (int n=0; n<3; ++n)
 		{
 			m_State[f][n].clear();
 			m_Gf[f][n].clear();
 		}
+}
+
+size_t Engine_CPU::PrepareLines(unsigned int first, unsigned int count, uint64_t& layout)
+{
+	const size_t fields = Engine::PrepareLines(first, count, layout);   // the extensions that are not fused
+	if (fields==0)
+		return 0;
+	// the state by component, node and position in the state of the node
+	std::vector<std::pair<uint64_t, float*>> state;
+	const int F = m_FastAxis, S = m_SplitAxis, M = m_MidAxis;
+	unsigned int start[3] = {first, 0, 0};
+	unsigned int stop[3] = {first+count, numLines[1], numLines[2]};
+	for (int f=0; f<2; ++f)
+		for (int n=0; n<3; ++n)
+		{
+			const CellModel_Component& c = m_Model->Component(f, n);
+			unsigned int pos[3];
+			for (pos[S]=start[S]; pos[S]<stop[S]; ++pos[S])
+				for (pos[M]=start[M]; pos[M]<stop[M]; ++pos[M])
+				{
+					const size_t line = (size_t)pos[S]*numLines[M] + pos[M];
+					for (uint64_t r=c.first[line]; r<c.first[line+1]; ++r)
+					{
+						const CellModel_Run& run = c.runs[r];
+						const size_t values = CellModel::StateValues(c, c.sets[run.set]);
+						for (size_t v=0; v<values; ++v)
+							for (pos[F]=std::max(start[F], run.start); pos[F]<std::min(stop[F], run.stop); ++pos[F])
+							{
+								const uint64_t node = (((uint64_t)(f*3+n)*count + pos[0]-first)*numLines[1] + pos[1])*numLines[2] + pos[2];
+								state.push_back(std::make_pair(node*64+v, &m_State[f][n][run.u + v*(run.stop-run.start) + pos[F]-run.start]));
+							}
+					}
+				}
+		}
+	std::sort(state.begin(), state.end());
+	std::vector<float*>& values = m_LineState[std::make_pair(first, count)];
+	values.clear();
+	layout = 14695981039346656037ull;
+	for (const std::pair<uint64_t, float*>& s : state)
+	{
+		layout = (layout ^ s.first)*1099511628211ull;
+		values.push_back(s.second);
+	}
+	return fields + values.size();
+}
+
+void Engine_CPU::ReadLines(unsigned int first, unsigned int count, FDTD_FLOAT* data) const
+{
+	const size_t sz = volt_ptr->stride(3);
+	for (const ArrayLib::ArrayNIJK<FDTD_FLOAT>* field : {volt_ptr, curr_ptr})
+		for (unsigned int n=0; n<3; ++n)
+			for (unsigned int x=first; x<first+count; ++x)
+				for (unsigned int y=0; y<numLines[1]; ++y)
+				{
+					const FDTD_FLOAT* line = &(*field)(n,x,y,0);
+					for (unsigned int z=0; z<numLines[2]; ++z)
+						data[z] = line[z*sz];
+					data += numLines[2];
+				}
+	for (const float* s : m_LineState.at(std::make_pair(first, count)))
+		*data++ = *s;
+}
+
+void Engine_CPU::WriteLines(unsigned int first, unsigned int count, const FDTD_FLOAT* data)
+{
+	const size_t sz = volt_ptr->stride(3);
+	for (ArrayLib::ArrayNIJK<FDTD_FLOAT>* field : {volt_ptr, curr_ptr})
+		for (unsigned int n=0; n<3; ++n)
+			for (unsigned int x=first; x<first+count; ++x)
+				for (unsigned int y=0; y<numLines[1]; ++y)
+				{
+					FDTD_FLOAT* line = &(*field)(n,x,y,0);
+					for (unsigned int z=0; z<numLines[2]; ++z)
+						line[z*sz] = data[z];
+					data += numLines[2];
+				}
+	for (float* s : m_LineState.at(std::make_pair(first, count)))
+		*s = *data++;
 }
 
 void Engine_CPU::ChooseLayout()

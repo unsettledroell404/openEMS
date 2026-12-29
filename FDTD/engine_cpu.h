@@ -22,7 +22,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine.h"
@@ -79,6 +81,11 @@ public:
 	  */
 	virtual bool CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const;
 
+	//! The fields, and the state of the runs (UPML, dispersive materials) by node
+	virtual size_t PrepareLines(unsigned int first, unsigned int count, uint64_t& layout);
+	virtual void ReadLines(unsigned int first, unsigned int count, FDTD_FLOAT* data) const;
+	virtual void WriteLines(unsigned int first, unsigned int count, const FDTD_FLOAT* data);
+
 	//! The bytes left for the weight tables of the field dumps (Field_Gather_FDTD::BuildTable()), shared by all dumps
 	/*!
 	  As much as the fields and the state of the engine, 256 MiB at least: the
@@ -130,6 +137,8 @@ protected:
 	std::function<void()> m_ModelBuilt;   //!< see New(), called once
 	//! [field][component] the state of the UPML and DISP runs (CellModel_Run::u)
 	std::vector<float> m_State[2][3];
+	//! PrepareLines(): the state of some x lines (first, count), in the order of the nodes
+	std::map<std::pair<unsigned int, unsigned int>, std::vector<float*>> m_LineState;
 	//! [field][component] the fast geometry factor as float, for the kernels
 	std::vector<float> m_Gf[2][3];
 

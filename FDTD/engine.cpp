@@ -391,6 +391,39 @@ void Engine::WriteCurrents(unsigned int x, const FDTD_FLOAT* data)
 			}
 }
 
+size_t Engine::PrepareLines(unsigned int first, unsigned int count, uint64_t& layout)
+{
+	layout = 0;
+	for (const Engine_Extension* ext : m_Eng_exts)
+		if (ext->HasState(first, count))
+			return 0;
+	return 6*(size_t)count*numLines[1]*numLines[2];
+}
+
+void Engine::ReadLines(unsigned int first, unsigned int count, FDTD_FLOAT* data) const
+{
+	for (unsigned int x=first; x<first+count; ++x)
+		for (unsigned int n=0; n<3; ++n)
+			for (unsigned int y=0; y<numLines[1]; ++y)
+				for (unsigned int z=0; z<numLines[2]; ++z)
+				{
+					*data++ = GetVolt(n,x,y,z);
+					*data++ = GetCurr(n,x,y,z);
+				}
+}
+
+void Engine::WriteLines(unsigned int first, unsigned int count, const FDTD_FLOAT* data)
+{
+	for (unsigned int x=first; x<first+count; ++x)
+		for (unsigned int n=0; n<3; ++n)
+			for (unsigned int y=0; y<numLines[1]; ++y)
+				for (unsigned int z=0; z<numLines[2]; ++z)
+				{
+					SetVolt(n,x,y,z, *data++);
+					SetCurr(n,x,y,z, *data++);
+				}
+}
+
 void Engine::NextInterval(float curr_speed)
 {
 	if (m_ThreadPool)

@@ -104,6 +104,7 @@ openEMS::openEMS()
 	m_engine = EngineType_SSE; //default engine type
 	m_engine_numThreads = 0;
 	m_split = 1;
+	m_splitSteps = 1;
 
 	m_Abort = false;
 	m_FDDumpRequest = false;
@@ -302,6 +303,18 @@ void openEMS::collectCommandLineArguments()
 				}
 			),
 			"Experimental: the mesh lines where the slabs after the first begin, instead of --split"
+		)
+		(
+			"split-steps",
+			po::value<int>()->default_value(1)->notifier(
+				[&](int val)
+				{
+					if (val<1)
+						throw std::runtime_error("--split-steps: at least 1");
+					m_splitSteps = val;
+				}
+			),
+			"Experimental: the timesteps between two exchanges of the slabs, more allow temporal blocking (CPU engine)"
 		)
 		(
 			"split-devices",
@@ -1400,7 +1413,7 @@ bool openEMS::IsSplit() const
 std::vector<unsigned int> openEMS::GetSplitCuts() const
 {
 	const unsigned int lines = FDTD_Op->GetNumberOfLines(0, true);
-	const unsigned int margin = Engine_Split::Margin;
+	const unsigned int margin = Engine_Split::Margin(m_splitSteps);
 	// where a slab cannot begin: next to what needs all its lines along x in one slab
 	std::vector<bool> allowed(lines, true);
 	auto forbid = [&](int first, int last) {
@@ -1461,6 +1474,7 @@ std::vector<Engine_Slab> openEMS::SetupSlabs()
 	begin.insert(begin.begin(), 0);
 	begin.push_back(lines);
 	const size_t numSlabs = begin.size()-1;
+	const unsigned int margin = Engine_Split::Margin(m_splitSteps);
 	if (numSlabs<(size_t)g_mpi.Size())
 		throw std::runtime_error("--split: fewer slabs than MPI ranks");
 
@@ -1471,8 +1485,8 @@ std::vector<Engine_Slab> openEMS::SetupSlabs()
 		slab.rank = n*g_mpi.Size()/numSlabs;
 		slab.begin = begin[n];
 		slab.end = begin[n+1];
-		slab.first = (n>0) ? slab.begin-Engine_Split::Margin : 0;
-		const unsigned int last = std::min(slab.end-1+Engine_Split::Margin, lines-1);
+		slab.first = (n>0) ? slab.begin-margin : 0;
+		const unsigned int last = std::min(slab.end-1+margin, lines-1);
 		cout << "Split: slab " << n << " with the x lines " << slab.begin << " to " << slab.end-1;
 		if (g_mpi.Enabled())
 			cout << " on rank " << slab.rank;
@@ -1627,7 +1641,7 @@ int openEMS::SetupFDTD()
 		{
 			const int device = g_settings.GetGPUDevice();
 			const size_t numSlabs = std::count_if(slabs.begin(), slabs.end(), [](const Engine_Slab& slab) {return slab.op!=NULL;});
-			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, [&](size_t n)
+			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, m_splitSteps, [&](size_t n)
 			{
 				Operator* op = slabs[n].op.get();
 				op->SetNumThreads(std::max<size_t>(1, AvailableThreads()/numSlabs));

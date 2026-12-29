@@ -61,6 +61,8 @@ public:
 	//! the axis normal to the sheet
 	int GetNormalAxis() const {return m_ny;}
 
+	virtual bool HasState(unsigned int first, unsigned int count) const {(void)first; (void)count; return false;}
+
 protected:
 	Operator_Ext_Absorbing_BC* m_Op_ABC;
 

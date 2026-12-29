@@ -871,20 +871,25 @@ void CellModel::MergeParts(int f, int n, std::vector<BuildPart>& parts, const Li
 	for (CellModel_Run& run : r.runs)
 	{
 		const CellModel_Set& set = r.sets[run.set];
-		const size_t len = run.stop - run.start;
-		if ((set.cls!=CellModel_Set::UPML) && (set.cls!=CellModel_Set::UPML_PROFILE) && (set.cls!=CellModel_Set::DISP))
+		const size_t values = StateValues(r, set);
+		if (values==0)
 			continue;
 		run.u = state;
-		if ((set.cls==CellModel_Set::UPML) || (set.cls==CellModel_Set::UPML_PROFILE))
-			state += len;
-		else
-		{
-			for (unsigned int p=0; p<set.nl; ++p)
-				state += ((r.poles[set.offset+p].k_lor!=0) ? 2 : 1)*len;
-			state += set.nd*len;
-		}
+		state += values*(run.stop - run.start);
 	}
 	r.state = state;
+}
+
+size_t CellModel::StateValues(const CellModel_Component& comp, const CellModel_Set& set)
+{
+	if ((set.cls==CellModel_Set::UPML) || (set.cls==CellModel_Set::UPML_PROFILE))
+		return 1;
+	if (set.cls!=CellModel_Set::DISP)
+		return 0;
+	size_t values = set.nd;
+	for (unsigned int p=0; p<set.nl; ++p)
+		values += (comp.poles[set.offset+p].k_lor!=0) ? 2 : 1;
+	return values;
 }
 
 void CellModel::Build(int F, int S, int M)

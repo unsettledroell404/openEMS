@@ -25,6 +25,9 @@
 #include <stdexcept>
 #include <thread>
 
+using std::cout;
+using std::endl;
+
 //! A thread that runs one job after the other
 class Engine_Split::Worker
 {
@@ -94,6 +97,8 @@ struct Engine_Split::Part
 	//! The currents of the first and the last line it owns, after an even and an odd timestep: the
 	//! neighbours read those of the last timestep while this one writes the next
 	std::vector<FDTD_FLOAT> firstLine[2], lastLine[2];
+	//! With several timesteps between two exchanges: the first and the last lines it owns, with their state
+	std::vector<FDTD_FLOAT> firstLines, lastLines;
 	Worker worker;
 
 	unsigned int Local(unsigned int x) const {return x-slab.first;}
@@ -104,7 +109,7 @@ Engine_Split::Engine_Split(const Operator* op) : Engine(op)
 	m_type = UNKNOWN;   // its fields are those of its engines: read through GetVolt() and GetCurr() only
 }
 
-Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Slab>& slabs, const std::function<void(size_t n)>& prepare)
+Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, const std::function<void(size_t n)>& prepare)
 {
 	std::unique_ptr<Engine_Split> e(new Engine_Split(op));
 	const size_t plane = 2*(size_t)e->numLines[1]*e->numLines[2];
@@ -150,6 +155,13 @@ Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Sla
 	if (g_mpi.Enabled() && (g_mpi.Rank()==0))
 		for (std::unique_ptr<Line[]>& lines : e->m_Lines)
 			lines.reset(new Line[e->numLines[0]]);
+	if ((steps>1) && (e->m_Parts.size()>1))
+	{
+		if (e->PrepareLines(steps))
+			e->m_Steps = steps;
+		else
+			cout << "Engine_Split: an exchange every timestep, the engines or the materials at the cuts do not allow more" << endl;
+	}
 	return e.release();
 }
 
@@ -203,12 +215,100 @@ void Engine_Split::ExchangeRanks()
 	const int down = lower ? lower->slab.rank : -1;
 	const int up = upper ? upper->slab.rank : -1;
 	const size_t plane = m_First->firstLine[last].size();
-	g_mpi.SendReceive(m_Last->lastLine[last].data(), up, lower ? lower->lastLine[last].data() : NULL, down, plane);
-	g_mpi.SendReceive(m_First->firstLine[last].data(), down, upper ? upper->firstLine[last].data() : NULL, up, plane);
+	g_mpi.SendReceive(m_Last->lastLine[last].data(), plane, up, lower ? lower->lastLine[last].data() : NULL, plane, down);
+	g_mpi.SendReceive(m_First->firstLine[last].data(), plane, down, upper ? upper->firstLine[last].data() : NULL, plane, up);
+}
+
+bool Engine_Split::PrepareLines(unsigned int steps)
+{
+	// per slab the first and the last lines it owns, and those of its lower and its upper neighbour: size and layout
+	enum {FIRST, LAST, LOWER, UPPER, COUNT};
+	std::vector<double> info(m_Parts.size()*2*COUNT, 0);
+	RunAll([&](Part& part)
+	{
+		size_t n = 0;
+		while (m_Parts[n].get()!=&part)
+			++n;
+		auto prepare = [&](int which, unsigned int x)
+		{
+			uint64_t layout = 0;
+			info[2*(n*COUNT+which)] = part.eng->PrepareLines(part.Local(x), steps, layout);
+			info[2*(n*COUNT+which)+1] = layout>>16;   // exact as a double
+		};
+		if (part.lower)
+		{
+			prepare(FIRST, part.slab.begin);
+			prepare(LOWER, part.slab.begin-steps);
+		}
+		if (part.upper)
+		{
+			prepare(LAST, part.slab.end-steps);
+			prepare(UPPER, part.slab.end);
+		}
+	});
+	if (g_mpi.Enabled())
+	{
+		g_mpi.Sum(info.data(), info.size());
+		g_mpi.Broadcast(info.data(), info.size());
+	}
+	for (size_t n=0; n+1<m_Parts.size(); ++n)
+		for (int i=0; i<2; ++i)
+		{
+			const double* lower = &info[2*n*COUNT];
+			const double* upper = &info[2*(n+1)*COUNT];
+			if ((lower[2*LAST]==0) || (upper[2*FIRST]==0) || (lower[2*LAST+i]!=upper[2*LOWER+i]) || (upper[2*FIRST+i]!=lower[2*UPPER+i]))
+				return false;
+		}
+	for (size_t n=0; n<m_Parts.size(); ++n)
+	{
+		m_Parts[n]->firstLines.assign((size_t)info[2*(n*COUNT+FIRST)], 0);
+		m_Parts[n]->lastLines.assign((size_t)info[2*(n*COUNT+LAST)], 0);
+	}
+	return true;
+}
+
+void Engine_Split::ExchangeLines()
+{
+	RunAll([this](Part& part)
+	{
+		if (part.lower)
+			part.eng->ReadLines(part.Local(part.slab.begin), m_Steps, part.firstLines.data());
+		if (part.upper)
+			part.eng->ReadLines(part.Local(part.slab.end-m_Steps), m_Steps, part.lastLines.data());
+	});
+	if (g_mpi.Enabled())
+	{
+		Part* lower = m_First->lower;
+		Part* upper = m_Last->upper;
+		const int down = lower ? lower->slab.rank : -1;
+		const int up = upper ? upper->slab.rank : -1;
+		g_mpi.SendReceive(m_Last->lastLines.data(), m_Last->lastLines.size(), up,
+		                  lower ? lower->lastLines.data() : NULL, lower ? lower->lastLines.size() : 0, down);
+		g_mpi.SendReceive(m_First->firstLines.data(), m_First->firstLines.size(), down,
+		                  upper ? upper->firstLines.data() : NULL, upper ? upper->firstLines.size() : 0, up);
+	}
+	RunAll([this](Part& part)
+	{
+		if (part.lower)
+			part.eng->WriteLines(part.Local(part.slab.begin-m_Steps), m_Steps, part.lower->lastLines.data());
+		if (part.upper)
+			part.eng->WriteLines(part.Local(part.slab.end), m_Steps, part.upper->firstLines.data());
+	});
+	m_Valid = m_Steps;
 }
 
 void Engine_Split::Iterate(unsigned int iterTS)
 {
+	while ((m_Steps>1) && (iterTS>0))
+	{
+		const unsigned int steps = std::min(iterTS, m_Steps);
+		if (m_Valid<steps)
+			ExchangeLines();
+		RunAll([steps](Part& part) {part.eng->IterateTS(steps);});
+		numTS += steps;
+		m_Valid -= steps;
+		iterTS -= steps;
+	}
 	for (unsigned int n=0; n<iterTS; ++n)
 	{
 		RunAll([this](Part& part) {Step(part);});
@@ -332,6 +432,7 @@ FDTD_FLOAT Engine_Split::GetCurr(unsigned int n, unsigned int x, unsigned int y,
 
 void Engine_Split::SetValue(bool curr, unsigned int n, unsigned int x, unsigned int y, unsigned int z, FDTD_FLOAT value)
 {
+	m_Valid = 0;
 	Part* part = m_Owner[x];
 	if (part->eng && curr)
 		part->eng->SetCurr(n, part->Local(x), y, z, value);

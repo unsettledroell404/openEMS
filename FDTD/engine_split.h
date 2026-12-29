@@ -50,6 +50,11 @@ struct Engine_Slab
   The other values of the lines of the neighbours are wrong and never used. The lines beyond
   begin-1 and end only make the materials of those two lines the same as in the whole mesh.
 
+  With \a steps timesteps between two exchanges (temporal blocking needs several at a time)
+  a slab gets the \a steps lines next to its own on each side, with the state of their
+  materials (Engine::ReadLines()). In every timestep one more of them is wrong, from the
+  outside; the slab computes them, too, until the next exchange.
+
   Each slab has a thread, which creates its engine and runs it: a GPU engine belongs to the
   device its thread has selected.
 
@@ -61,11 +66,15 @@ struct Engine_Slab
 class Engine_Split : public Engine
 {
 public:
-	//! The lines a slab has on each side beyond those it owns
-	static constexpr unsigned int Margin = 3;
+	//! The lines a slab has on each side beyond those it owns, for \a steps timesteps between two exchanges
+	static unsigned int Margin(unsigned int steps) {return steps+2;}
 
 	//! \a prepare(n) runs on the thread of slab n right before its engine is created
-	static Engine_Split* New(const Operator* op, const std::vector<Engine_Slab>& slabs, const std::function<void(size_t n)>& prepare);
+	/*!
+	  \a steps timesteps between two exchanges, for slabs with Margin(steps); one if the engines
+	  cannot copy the lines, or two neighbours do not have the same state in them.
+	  */
+	static Engine_Split* New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, const std::function<void(size_t n)>& prepare);
 	virtual ~Engine_Split();
 
 	virtual bool IterateTS(unsigned int iterTS);
@@ -98,6 +107,12 @@ protected:
 	void RunAll(const std::function<void(Part&)>& fn) const;
 	void Step(Part& part);
 	void Iterate(unsigned int iterTS);
+
+	unsigned int m_Steps = 1;   //!< the most timesteps between two exchanges
+	unsigned int m_Valid = 0;   //!< the timesteps left until the next one, with m_Steps>1
+	//! Whether all slabs can run \a steps timesteps between two exchanges; sizes the buffers
+	bool PrepareLines(unsigned int steps);
+	void ExchangeLines();
 
 	Part* m_First = NULL;   //!< of the slabs of this rank
 	Part* m_Last = NULL;

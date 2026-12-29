@@ -182,6 +182,9 @@ public:
 	  */
 	void Dump(const std::string& filename) const;
 
+	//! The values of state per cell of a run of the set \a set of \a comp, each for the whole run after the other (CellModel_Run::u)
+	static size_t StateValues(const CellModel_Component& comp, const CellModel_Set& set);
+
 	const CellModel_Component& Component(int f, int n) const {return m_Comp[f][n];}
 	//! The factor of each line along \a axis of field \a f (0 voltages, 1 currents), component \a n: g = product over the axes
 	const std::vector<double>& G(int f, int n, int axis) const {return m_G[f][n][axis];}

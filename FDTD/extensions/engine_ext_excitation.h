@@ -40,6 +40,8 @@ public:
 	virtual void Apply2VoltagesBox(const Engine_Box& box, unsigned int ts);
 	virtual void Apply2CurrentBox(const Engine_Box& box, unsigned int ts);
 
+	virtual bool HasState(unsigned int first, unsigned int count) const {(void)first; (void)count; return false;}
+
 protected:
 	//! the excitation at timestep \a numTS of the points in \a box, or of all with NULL
 	template <typename EngType>

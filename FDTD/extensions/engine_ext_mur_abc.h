@@ -50,6 +50,8 @@ public:
 	virtual void DoPostVoltageUpdatesBox(const Engine_Box& box, unsigned int ts);
 	virtual void Apply2VoltagesBox(const Engine_Box& box, unsigned int ts);
 
+	virtual bool HasState(unsigned int first, unsigned int count) const {(void)first; (void)count; return false;}
+
 protected:
 	//! the cells [i0, i1) x [j0, j1) of the plane: hook 0 pre, 1 post, 2 apply
 	template <typename EngType>

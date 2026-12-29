@@ -19,6 +19,7 @@
 #define ENGINE_H
 
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include "operator.h"
 #include "engine_type.h"
@@ -114,6 +115,16 @@ public:
 	virtual void ReadCurrents(unsigned int x, FDTD_FLOAT* data) const;
 	//! Replace the y- and z-currents of the x line \a x, see ReadCurrents()
 	virtual void WriteCurrents(unsigned int x, const FDTD_FLOAT* data);
+
+	//! Prepare ReadLines() and WriteLines() for the x lines [first, first+count): the number of values of a copy, 0 if the engine has none
+	/*!
+	  The copy is all of these lines that lasts from one timestep to the next: the
+	  fields and the state of their materials. \a layout is the same for the same
+	  values in the same order, whatever the memory layout of the engine.
+	  */
+	virtual size_t PrepareLines(unsigned int first, unsigned int count, uint64_t& layout);
+	virtual void ReadLines(unsigned int first, unsigned int count, FDTD_FLOAT* data) const;
+	virtual void WriteLines(unsigned int first, unsigned int count, const FDTD_FLOAT* data);
 
 	inline size_t GetExtensionCount() {return m_Eng_exts.size();}
 	inline Engine_Extension* GetExtension(size_t nr) {return m_Eng_exts.at(nr);}

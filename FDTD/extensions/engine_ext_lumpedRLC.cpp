@@ -164,3 +164,11 @@ void Engine_Ext_LumpedRLC::Apply2VoltagesBox(const Engine_Box& box, unsigned int
 {
 	ENG_DISPATCH_ARGS(Apply2VoltagesImpl, ts, &box);
 }
+
+bool Engine_Ext_LumpedRLC::HasState(unsigned int first, unsigned int count) const
+{
+	for (size_t n=0; n<m_Op_Ext_RLC->RLC_count; ++n)
+		if ((m_Op_Ext_RLC->v_RLC_pos[0][n]>=first) && (m_Op_Ext_RLC->v_RLC_pos[0][n]<first+count))
+			return true;
+	return false;
+}

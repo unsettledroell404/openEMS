@@ -38,6 +38,8 @@ public:
 	virtual void DoPostVoltageUpdatesBox(const Engine_Box& box, unsigned int ts);
 	virtual void DoPostCurrentUpdatesBox(const Engine_Box& box, unsigned int ts);
 
+	virtual bool HasState(unsigned int first, unsigned int count) const {(void)first; (void)count; return false;}
+
 protected:
 	//! the r and z lines of \a box (the flat hooks: the whole domain)
 	template <typename EngType>

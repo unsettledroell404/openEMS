@@ -46,6 +46,8 @@ public:
 	virtual void DoPreVoltageUpdatesBox(const Engine_Box& box, unsigned int ts);
 	virtual void Apply2VoltagesBox(const Engine_Box& box, unsigned int ts);
 
+	virtual bool HasState(unsigned int first, unsigned int count) const;
+
 protected:
 	//! the elements in \a box (all with NULL) at timestep \a ts
 	void DoPreVoltageUpdatesImpl(unsigned int ts, const Engine_Box* box);

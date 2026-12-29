@@ -48,7 +48,7 @@ public:
 	void Send(const float* data, size_t count, int to) const;
 	void Receive(float* data, size_t count, int from) const;
 	//! Send \a send to rank \a to and receive \a recv from rank \a from (-1: none)
-	void SendReceive(const float* send, int to, float* recv, int from, size_t count) const;
+	void SendReceive(const float* send, size_t sendCount, int to, float* recv, size_t recvCount, int from) const;
 
 	//! A file name with the rank of this process prepended
 	std::string RankFileName(const std::string& name) const {return "rank" + std::to_string(m_Rank) + "_" + name;}

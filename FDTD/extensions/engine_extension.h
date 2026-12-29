@@ -84,6 +84,9 @@ public:
 	virtual void DoPostCurrentUpdatesBox(const Engine_Box& box, unsigned int ts) {(void)box; (void)ts;}
 	virtual void Apply2CurrentBox(const Engine_Box& box, unsigned int ts) {(void)box; (void)ts;}
 
+	//! Whether the extension keeps anything from one timestep to the next for the x lines [first, first+count), other than the fields, see Engine::PrepareLines()
+	virtual bool HasState(unsigned int first, unsigned int count) const {(void)first; (void)count; return true;}
+
 	//! Set the Engine to this extension. This will usually done automatically by Engine::AddExtension
 	virtual void SetEngine(Engine* eng) {m_Eng=eng;}
 

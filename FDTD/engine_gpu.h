@@ -138,6 +138,8 @@ public:
 
 	//! Sums of the squared voltages and currents on the device (see GPU_Backend::CalcFastEnergy()); false if it has none
 	virtual bool CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const;
+	//! Not implemented: a split runs one timestep at a time
+	virtual size_t PrepareLines(unsigned int first, unsigned int count, uint64_t& layout) {(void)first; (void)count; layout = 0; return 0;}
 	virtual void ReadCurrents(unsigned int x, FDTD_FLOAT* data) const;
 	virtual void WriteCurrents(unsigned int x, const FDTD_FLOAT* data);
 

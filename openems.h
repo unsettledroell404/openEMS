@@ -208,6 +208,7 @@ protected:
 
 	int m_split;                                  //!< the number of slabs along x, each run by an engine of its own (Engine_Split)
 	std::vector<unsigned int> m_splitCuts;        //!< the first line of every slab but the first; empty: chosen
+	int m_splitSteps;                             //!< the timesteps between two exchanges of the slabs
 	std::vector<int> m_splitDevices;              //!< the GPU of every slab; empty: --gpu-device
 	bool IsSplit() const;
 	//! The operators of the slabs, set up like FDTD_Op but not built

@@ -83,10 +83,10 @@ void MPI_Ranks::Receive(float* data, size_t count, int from) const
 	MPI_Recv(data, Count(count), MPI_FLOAT, from, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 }
 
-void MPI_Ranks::SendReceive(const float* send, int to, float* recv, int from, size_t count) const
+void MPI_Ranks::SendReceive(const float* send, size_t sendCount, int to, float* recv, size_t recvCount, int from) const
 {
-	MPI_Sendrecv(send, (to<0) ? 0 : Count(count), MPI_FLOAT, (to<0) ? MPI_PROC_NULL : to, 1,
-				 recv, (from<0) ? 0 : Count(count), MPI_FLOAT, (from<0) ? MPI_PROC_NULL : from, 1,
+	MPI_Sendrecv(send, (to<0) ? 0 : Count(sendCount), MPI_FLOAT, (to<0) ? MPI_PROC_NULL : to, 1,
+				 recv, (from<0) ? 0 : Count(recvCount), MPI_FLOAT, (from<0) ? MPI_PROC_NULL : from, 1,
 				 MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 }
 
@@ -99,6 +99,6 @@ void MPI_Ranks::Broadcast(double*, int) const {}
 void MPI_Ranks::Sum(double*, int) const {}
 void MPI_Ranks::Send(const float*, size_t, int) const {}
 void MPI_Ranks::Receive(float*, size_t, int) const {}
-void MPI_Ranks::SendReceive(const float*, int, float*, int, size_t) const {}
+void MPI_Ranks::SendReceive(const float*, size_t, int, float*, size_t, int) const {}
 
 #endif
