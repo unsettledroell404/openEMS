@@ -105,6 +105,7 @@ openEMS::openEMS()
 	m_engine_numThreads = 0;
 	m_split = 1;
 	m_splitSteps = 1;
+	m_splitTiming = false;
 
 	m_Abort = false;
 	m_FDDumpRequest = false;
@@ -315,6 +316,16 @@ void openEMS::collectCommandLineArguments()
 				}
 			),
 			"Experimental: the timesteps between two exchanges of the slabs, more allow temporal blocking (CPU engine)"
+		)
+		(
+			"split-timing",
+			po::bool_switch()->notifier(
+				[&](bool val)
+				{
+					m_splitTiming = val;
+				}
+			),
+			"Experimental: print where the time of the slabs goes at the end of the simulation"
 		)
 		(
 			"split-devices",
@@ -1641,7 +1652,7 @@ int openEMS::SetupFDTD()
 		{
 			const int device = g_settings.GetGPUDevice();
 			const size_t numSlabs = std::count_if(slabs.begin(), slabs.end(), [](const Engine_Slab& slab) {return slab.op!=NULL;});
-			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, m_splitSteps, [&](size_t n)
+			FDTD_Eng = Engine_Split::New(FDTD_Op, slabs, m_splitSteps, m_splitTiming, [&](size_t n)
 			{
 				Operator* op = slabs[n].op.get();
 				op->SetNumThreads(std::max<size_t>(1, AvailableThreads()/numSlabs));

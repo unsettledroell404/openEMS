@@ -73,6 +73,11 @@ void MPI_Ranks::Sum(double* data, int count) const
 	MPI_Reduce((m_Rank==0) ? MPI_IN_PLACE : data, data, count, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 }
 
+void MPI_Ranks::Barrier() const
+{
+	MPI_Barrier(MPI_COMM_WORLD);
+}
+
 void MPI_Ranks::Send(const float* data, size_t count, int to) const
 {
 	MPI_Send(data, Count(count), MPI_FLOAT, to, 0, MPI_COMM_WORLD);
@@ -97,6 +102,7 @@ void MPI_Ranks::Finalize() {}
 void MPI_Ranks::Abort(int) {}
 void MPI_Ranks::Broadcast(double*, int) const {}
 void MPI_Ranks::Sum(double*, int) const {}
+void MPI_Ranks::Barrier() const {}
 void MPI_Ranks::Send(const float*, size_t, int) const {}
 void MPI_Ranks::Receive(float*, size_t, int) const {}
 void MPI_Ranks::SendReceive(const float*, size_t, int, float*, size_t, int) const {}

@@ -21,6 +21,7 @@
 #include "engine.h"
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -73,8 +74,9 @@ public:
 	/*!
 	  \a steps timesteps between two exchanges, for slabs with Margin(steps); one if the engines
 	  cannot copy the lines, or two neighbours do not have the same state in them.
+	  \a timing: measure and print where the time goes, see ReportTimes().
 	  */
-	static Engine_Split* New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, const std::function<void(size_t n)>& prepare);
+	static Engine_Split* New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, bool timing, const std::function<void(size_t n)>& prepare);
 	virtual ~Engine_Split();
 
 	virtual bool IterateTS(unsigned int iterTS);
@@ -107,6 +109,18 @@ protected:
 	void RunAll(const std::function<void(Part&)>& fn) const;
 	void Step(Part& part);
 	void Iterate(unsigned int iterTS);
+
+	//! What the time of a rank goes to; the first two are measured by slab
+	enum Time {COMPUTE, COPY, WAIT, TRANSFER, NUM_TIMES};
+	typedef std::chrono::steady_clock Clock;
+	bool m_Timing = false;
+	double m_Times[NUM_TIMES] = {0, 0, 0, 0};   //!< in seconds
+	size_t m_Exchanges = 0;                     //!< between the ranks
+	Clock::time_point m_Start;                  //!< of the first timestep
+	//! Add the time since \a start to \a sum, and set \a start to now
+	void AddTime(double& sum, Clock::time_point& start) const;
+	//! Rank 0 prints the times of all ranks, which all have to call it
+	void ReportTimes();
 
 	unsigned int m_Steps = 1;   //!< the most timesteps between two exchanges
 	unsigned int m_Valid = 0;   //!< the timesteps left until the next one, with m_Steps>1

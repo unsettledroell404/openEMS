@@ -45,6 +45,8 @@ public:
 	void Broadcast(double* data, int count) const;
 	//! The sums over all ranks, on rank 0
 	void Sum(double* data, int count) const;
+	//! Wait until all ranks are here
+	void Barrier() const;
 	void Send(const float* data, size_t count, int to) const;
 	void Receive(float* data, size_t count, int from) const;
 	//! Send \a send to rank \a to and receive \a recv from rank \a from (-1: none)

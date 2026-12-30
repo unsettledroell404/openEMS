@@ -21,6 +21,7 @@
 
 #include <condition_variable>
 #include <exception>
+#include <iomanip>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -99,6 +100,7 @@ struct Engine_Split::Part
 	std::vector<FDTD_FLOAT> firstLine[2], lastLine[2];
 	//! With several timesteps between two exchanges: the first and the last lines it owns, with their state
 	std::vector<FDTD_FLOAT> firstLines, lastLines;
+	double times[COPY+1] = {0, 0};   //!< in seconds, see Time
 	Worker worker;
 
 	unsigned int Local(unsigned int x) const {return x-slab.first;}
@@ -109,7 +111,7 @@ Engine_Split::Engine_Split(const Operator* op) : Engine(op)
 	m_type = UNKNOWN;   // its fields are those of its engines: read through GetVolt() and GetCurr() only
 }
 
-Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, const std::function<void(size_t n)>& prepare)
+Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Slab>& slabs, unsigned int steps, bool timing, const std::function<void(size_t n)>& prepare)
 {
 	std::unique_ptr<Engine_Split> e(new Engine_Split(op));
 	const size_t plane = 2*(size_t)e->numLines[1]*e->numLines[2];
@@ -162,6 +164,7 @@ Engine_Split* Engine_Split::New(const Operator* op, const std::vector<Engine_Sla
 		else
 			cout << "Engine_Split: an exchange every timestep, the engines or the materials at the cuts do not allow more" << endl;
 	}
+	e->m_Timing = timing;
 	return e.release();
 }
 
@@ -170,6 +173,8 @@ Engine_Split::~Engine_Split()
 	// the other ranks follow once rank 0 is set up
 	if (m_Lines[0])
 		Tell(QUIT);
+	if (m_Timing && (g_mpi.Rank()==0))
+		ReportTimes();
 	// each on its thread, as it was created
 	RunAll([](Part& part) {part.eng.reset();});
 }
@@ -194,15 +199,19 @@ void Engine_Split::RunAll(const std::function<void(Part&)>& fn) const
 void Engine_Split::Step(Part& part)
 {
 	const int last = numTS%2, next = 1-last;
+	Clock::time_point t = Clock::now();
 	if (part.lower)
 		part.eng->WriteCurrents(part.Local(part.slab.begin-1), part.lower->lastLine[last].data());
 	if (part.upper)
 		part.eng->WriteCurrents(part.Local(part.slab.end), part.upper->firstLine[last].data());
+	AddTime(part.times[COPY], t);
 	part.eng->IterateTS(1);
+	AddTime(part.times[COMPUTE], t);
 	if (part.lower)
 		part.eng->ReadCurrents(part.Local(part.slab.begin), part.firstLine[next].data());
 	if (part.upper)
 		part.eng->ReadCurrents(part.Local(part.slab.end-1), part.lastLine[next].data());
+	AddTime(part.times[COPY], t);
 }
 
 void Engine_Split::ExchangeRanks()
@@ -215,8 +224,14 @@ void Engine_Split::ExchangeRanks()
 	const int down = lower ? lower->slab.rank : -1;
 	const int up = upper ? upper->slab.rank : -1;
 	const size_t plane = m_First->firstLine[last].size();
+	Clock::time_point t = Clock::now();
+	if (m_Timing)
+		g_mpi.Barrier();   // or the transfer has the wait for the slowest rank, too
+	AddTime(m_Times[WAIT], t);
 	g_mpi.SendReceive(m_Last->lastLine[last].data(), plane, up, lower ? lower->lastLine[last].data() : NULL, plane, down);
 	g_mpi.SendReceive(m_First->firstLine[last].data(), plane, down, upper ? upper->firstLine[last].data() : NULL, plane, up);
+	AddTime(m_Times[TRANSFER], t);
+	++m_Exchanges;
 }
 
 bool Engine_Split::PrepareLines(unsigned int steps)
@@ -271,10 +286,12 @@ void Engine_Split::ExchangeLines()
 {
 	RunAll([this](Part& part)
 	{
+		Clock::time_point t = Clock::now();
 		if (part.lower)
 			part.eng->ReadLines(part.Local(part.slab.begin), m_Steps, part.firstLines.data());
 		if (part.upper)
 			part.eng->ReadLines(part.Local(part.slab.end-m_Steps), m_Steps, part.lastLines.data());
+		AddTime(part.times[COPY], t);
 	});
 	if (g_mpi.Enabled())
 	{
@@ -282,29 +299,101 @@ void Engine_Split::ExchangeLines()
 		Part* upper = m_Last->upper;
 		const int down = lower ? lower->slab.rank : -1;
 		const int up = upper ? upper->slab.rank : -1;
+		Clock::time_point t = Clock::now();
+		if (m_Timing)
+			g_mpi.Barrier();
+		AddTime(m_Times[WAIT], t);
 		g_mpi.SendReceive(m_Last->lastLines.data(), m_Last->lastLines.size(), up,
 		                  lower ? lower->lastLines.data() : NULL, lower ? lower->lastLines.size() : 0, down);
 		g_mpi.SendReceive(m_First->firstLines.data(), m_First->firstLines.size(), down,
 		                  upper ? upper->firstLines.data() : NULL, upper ? upper->firstLines.size() : 0, up);
+		AddTime(m_Times[TRANSFER], t);
+		++m_Exchanges;
 	}
 	RunAll([this](Part& part)
 	{
+		Clock::time_point t = Clock::now();
 		if (part.lower)
 			part.eng->WriteLines(part.Local(part.slab.begin-m_Steps), m_Steps, part.lower->lastLines.data());
 		if (part.upper)
 			part.eng->WriteLines(part.Local(part.slab.end), m_Steps, part.upper->firstLines.data());
+		AddTime(part.times[COPY], t);
 	});
 	m_Valid = m_Steps;
 }
 
+void Engine_Split::AddTime(double& sum, Clock::time_point& start) const
+{
+	if (!m_Timing)
+		return;
+	const Clock::time_point now = Clock::now();
+	sum += std::chrono::duration<double>(now-start).count();
+	start = now;
+}
+
+void Engine_Split::ReportTimes()
+{
+	enum {TOTAL = NUM_TIMES, EXCHANGES, STEPS, SENT, COUNT};
+	std::vector<double> all((size_t)g_mpi.Size()*COUNT, 0);
+	double* mine = &all[(size_t)g_mpi.Rank()*COUNT];
+	// the slabs of a rank run at the same time
+	size_t slabs = 0;
+	for (const std::unique_ptr<Part>& part : m_Parts)
+		if (part->eng)
+		{
+			for (int t=0; t<=COPY; ++t)
+				m_Times[t] += part->times[t];
+			++slabs;
+		}
+	for (int t=0; t<=COPY; ++t)
+		m_Times[t] /= slabs;
+	std::copy(m_Times, m_Times+NUM_TIMES, mine);
+	if (numTS>0)
+		mine[TOTAL] = std::chrono::duration<double>(Clock::now()-m_Start).count();
+	mine[EXCHANGES] = m_Exchanges;
+	mine[STEPS] = numTS;
+	// the values of one exchange, to both neighbours
+	if (m_First->lower)
+		mine[SENT] += (m_Steps>1) ? m_First->firstLines.size() : m_First->firstLine[0].size();
+	if (m_Last->upper)
+		mine[SENT] += (m_Steps>1) ? m_Last->lastLines.size() : m_Last->lastLine[0].size();
+	if (g_mpi.Enabled())
+		g_mpi.Sum(all.data(), all.size());
+	if (g_mpi.Rank()>0)
+		return;
+	const std::ios::fmtflags flags = cout.flags();
+	const std::streamsize precision = cout.precision();
+	cout << "Split timing, in seconds (rest: probes, energy, waiting for rank 0)" << endl;
+	cout << "  rank  steps  total  compute   copy   wait  transfer   rest  exchanges  MB sent each" << endl;
+	cout << std::fixed;
+	for (int r=0; r<g_mpi.Size(); ++r)
+	{
+		const double* a = &all[(size_t)r*COUNT];
+		const double rest = a[TOTAL]-a[COMPUTE]-a[COPY]-a[WAIT]-a[TRANSFER];
+		cout << std::setw(6) << r << std::setprecision(0) << std::setw(7) << a[STEPS] << std::setprecision(2) << std::setw(7) << a[TOTAL]
+		     << std::setw(9) << a[COMPUTE] << std::setw(7) << a[COPY] << std::setw(7) << a[WAIT] << std::setw(10) << a[TRANSFER] << std::setw(7) << rest
+		     << std::setprecision(0) << std::setw(11) << a[EXCHANGES] << std::setprecision(2) << std::setw(14)
+		     << (a[EXCHANGES]>0 ? a[SENT]*sizeof(FDTD_FLOAT)/1e6 : 0.0) << endl;
+	}
+	cout.flags(flags);
+	cout.precision(precision);
+}
+
 void Engine_Split::Iterate(unsigned int iterTS)
 {
+	if (m_Timing && (numTS==0))
+		m_Start = Clock::now();
 	while ((m_Steps>1) && (iterTS>0))
 	{
 		const unsigned int steps = std::min(iterTS, m_Steps);
 		if (m_Valid<steps)
 			ExchangeLines();
-		RunAll([steps](Part& part) {part.eng->IterateTS(steps);});
+		RunAll([this, steps](Part& part)
+		{
+			Clock::time_point t = Clock::now();
+			part.eng->IterateTS(steps);
+			AddTime(part.times[COMPUTE], t);
+		});
 		numTS += steps;
 		m_Valid -= steps;
 		iterTS -= steps;
@@ -372,6 +461,8 @@ void Engine_Split::Serve()
 			break;
 		}
 		case QUIT:
+			if (m_Timing)
+				ReportTimes();
 			return;
 		}
 	}
